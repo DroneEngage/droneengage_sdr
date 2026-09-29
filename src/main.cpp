@@ -283,6 +283,8 @@ void init (int argc, char *argv[])
     // should be last
     initDEModule (argc,argv);
 
+    cSDRMain.setupCapabilities();
+
 }
 
 

@@ -120,7 +120,29 @@ namespace sdr
             void startStreamingOnce();
             void startStreaming();
             void pauseStreaming();
-            
+
+            /**
+             * @brief capability "sdr.scan": sweep sub-bands of width
+             * m_sample_rate covering [f_start_hz, f_end_hz], dwelling
+             * dwell_ms per band, until stopScan()/pauseStreaming().
+             * Blocks - run it on its own thread (same contract as
+             * startStreaming). Each band's bars are forwarded to
+             * CSDRMain::onScanSpectrum() for signal detection in
+             * addition to the normal 6516 spectrum report.
+             */
+            void startScan (const double f_start_hz, const double f_end_hz, const uint64_t dwell_ms);
+            void stopScan();
+
+            inline bool isScanning() const
+            {
+                return m_scan_active.load();
+            }
+
+            inline void setAutoGain (const bool auto_gain)
+            {
+                m_gain_auto = auto_gain;
+            }
+
             bool openSDR();
             bool closeSDR();
         
@@ -219,6 +241,9 @@ namespace sdr
 
             void setStatus(ENUM_STATE status);
 
+            /// retune the open device (used by the scan sweep)
+            void tune (const double frequency_center);
+
 
 
         private:
@@ -248,6 +273,8 @@ namespace sdr
             uint64_t m_trigger_level = 0; // no trigger
             std::atomic<bool> m_exit{false};
             std::atomic<bool> m_streaming_active{false}; // prevents overlapping streaming threads/loops
+            std::atomic<bool> m_scan_active{false};      // true while a "sdr.scan" sweep is running
+            bool m_gain_auto = false;                    // SoapySDR automatic gain control
 
             std::mutex m_lock;
     };

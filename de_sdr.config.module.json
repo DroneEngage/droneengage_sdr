@@ -26,6 +26,23 @@
     // }
   },
 
+  // signal detection for the "sdr.scan" capability (Phase-3).
+  // radius estimate: d = 10^((ref_power_dbm - rssi_dbm) / (10*path_loss_n))
+  // clamped to [50 m, 2000 m]. rssi is relative (uncalibrated) - tune
+  // ref_power_dbm against a known emitter.
+  "signal_detect":
+  {
+    "ref_power_dbm"   : -40,
+    "path_loss_n"     : 2.7,
+    "debounce_sweeps" : 3
+  },
+
+  // defaults for the "sdr.scan" capability sweep
+  "sdr_scan":
+  {
+    "dwell_ms": 500   // dwell per sub-band when dwell_ms is not passed
+  },
+
   
   // Logger Section
   "logger_enabled"            : true,

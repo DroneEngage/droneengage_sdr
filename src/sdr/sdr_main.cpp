@@ -1,12 +1,15 @@
 #include "../de_common/helpers/colors.hpp"
 #include "../de_common/helpers/helpers.hpp"
 
+#include "../global.hpp"
 #include "../defines.hpp"
+#include "../version.h"
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/localConfigFile.hpp"
 #include "sdr_main.hpp"
 #include "sdr_facade.hpp"
 #include "sdr_driver.hpp"
+#include "sdr_radius.hpp"
 
 
 
@@ -136,10 +139,40 @@ void de::sdr::CSDRMain::initSDRParameters()
     
 }
 
+/**
+ * @brief signal_detect config: ref_power_dbm, path_loss_n,
+ * debounce_sweeps (radius estimator + detector knobs) and
+ * sdr_scan.dwell_ms (default band dwell for "sdr.scan").
+ */
+void de::sdr::CSDRMain::initSignalDetectParameters()
+{
+    const Json_de& jsonConfig = de::CConfigFile::getInstance().GetConfigJSON();
+
+    if (jsonConfig.contains("signal_detect"))
+    {
+        const Json_de signal_detect = jsonConfig["signal_detect"];
+        if (signal_detect.contains("ref_power_dbm") && signal_detect["ref_power_dbm"].is_number())
+            m_ref_power_dbm = signal_detect["ref_power_dbm"].get<double>();
+        if (signal_detect.contains("path_loss_n") && signal_detect["path_loss_n"].is_number())
+            m_path_loss_n = signal_detect["path_loss_n"].get<double>();
+        if (signal_detect.contains("debounce_sweeps") && signal_detect["debounce_sweeps"].is_number())
+            m_debounce_sweeps = signal_detect["debounce_sweeps"].get<uint32_t>();
+    }
+
+    if (jsonConfig.contains("sdr_scan")
+        && jsonConfig["sdr_scan"].contains("dwell_ms")
+        && jsonConfig["sdr_scan"]["dwell_ms"].is_number())
+    {
+        m_dwell_ms = jsonConfig["sdr_scan"]["dwell_ms"].get<uint64_t>();
+    }
+}
+
+
 bool de::sdr::CSDRMain::init()
 {
 
     initSDRParameters();
+    initSignalDetectParameters();
 
     
     CSDRDriver::getInstance().setSDRDriverByName(m_driver);
@@ -162,4 +195,256 @@ bool de::sdr::CSDRMain::uninit()
     m_scheduler_thread.join();
     
     return true;
+}
+
+
+/**
+ * @brief position for a "sdr.signal" event: the unit's latest location
+ * (9102) when it is fresher than 2 s, or the configured static location;
+ * null otherwise.
+ */
+Json_de de::sdr::CSDRMain::currentEventPosition() const
+{
+    if (!m_unit_location_info.is_valid) return Json_de();
+
+    const bool fresh_9102 =
+        (m_unit_location_info.last_access_time != 0)
+        && ((get_time_usec_monotonic() - m_unit_location_info.last_access_time) < 2000000ULL);
+
+    if (!fresh_9102 && !m_report_static_location) return Json_de();
+
+    double alt_m = 0.0;
+    if (m_unit_location_info.altitude != INT32_MIN)
+        alt_m = m_unit_location_info.altitude * 0.001;
+    else if (m_unit_location_info.altitude_relative != INT32_MIN)
+        alt_m = m_unit_location_info.altitude_relative * 0.001;
+
+    return Json_de::array({
+        m_unit_location_info.latitude  * 1e-7,
+        m_unit_location_info.longitude * 1e-7,
+        alt_m});
+}
+
+
+/**
+ * @brief spectrum frame from CSDRDriver while a scan runs: convert the
+ * linear bar magnitudes to dBm, run the detector, fire "sdr.signal" and
+ * publish the peak state when a detection qualifies.
+ */
+void de::sdr::CSDRMain::onScanSpectrum (const double freq_min_hz, const float freq_step_hz, const std::vector<float>& bins_magnitude)
+{
+    if (!m_scan_running) return;
+
+    std::vector<float> bins_dbm(bins_magnitude.size());
+    for (size_t i = 0; i < bins_magnitude.size(); ++i)
+    {
+        // uncalibrated SDR magnitude -> relative dBm; ref_power_dbm is the
+        // calibration knob for the radius estimate.
+        const float mag = std::max(bins_magnitude[i], 1e-9f);
+        bins_dbm[i] = 20.0f * std::log10(mag);
+    }
+
+    SDR_Detection detection;
+    const double now_s = get_time_usec_monotonic() * 1e-6;
+    if (!m_detector.processSweep(freq_min_hz, freq_step_hz, bins_dbm, now_s, detection)) return;
+
+    m_scan_peak_dbm  = detection.rssi_dbm;
+    m_scan_peak_freq = detection.freq_hz;
+
+    Json_de payload = {
+        {"freq",      detection.freq_hz},
+        {"rssi_dbm",  detection.rssi_dbm},
+        {"pos",       currentEventPosition()},
+        {"radius_m",  sdrEstimateRadiusM(detection.rssi_dbm, m_ref_power_dbm, m_path_loss_n)},
+        {"snr_db",    detection.snr_db}
+    };
+
+    m_sdr_facade.fireEvent("sdr", "signal", payload);
+
+    m_sdr_facade.publishState("sdr", {
+        {"peak_dbm",  m_scan_peak_dbm},
+        {"peak_freq", m_scan_peak_freq}
+    });
+}
+
+
+void de::sdr::CSDRMain::onScanStopped ()
+{
+    if (!m_scan_running) return;
+    m_scan_running = false;
+    m_detector.reset();
+
+    m_sdr_facade.publishState("sdr", {{"scanning", false}});
+}
+
+
+void de::sdr::CSDRMain::setupCapabilities ()
+{
+    Json_de advert = {
+        {"schema", "de.cap/1"},
+        {"ns", "sdr"},
+        {"module", "de_sdr"},
+        {"ver", version_string},
+        {"actions", {
+            {"scan", {
+                {"desc", "Sweep [f_start, f_end] and report detected signals as sdr.signal area events"},
+                {"params", {
+                    {"f_start", {{"type", "number"}, {"unit", "Hz"}, {"min", 1}}},
+                    {"f_end", {{"type", "number"}, {"unit", "Hz"}, {"min", 1}}},
+                    {"threshold_dbm", {{"type", "number"}, {"unit", "dBm"}, {"default", -70}}},
+                    {"dwell_ms", {{"type", "int"}, {"unit", "ms"}, {"min", 0}, {"default", (int)m_dwell_ms}}},
+                    {"gain", {{"type", {"number", "string"}}, {"optional", true}, {"desc", "gain dB or \"auto\""}}}
+                }},
+                {"timeout_s", 10}
+            }},
+            {"stop", {
+                {"desc", "Stop the running scan sweep"},
+                {"timeout_s", 10}
+            }}
+        }},
+        {"events", {
+            {"signal", {
+                {"desc", "Spectrum peak above threshold, debounced"},
+                {"payload", {
+                    {"freq", {{"type", "number"}, {"unit", "Hz"}}},
+                    {"rssi_dbm", {{"type", "number"}, {"unit", "dBm"}}},
+                    {"pos", {{"type", "geo"}}},
+                    {"radius_m", {{"type", "number"}, {"unit", "m"}}},
+                    {"snr_db", {{"type", "number"}, {"unit", "dB"}}}
+                }}
+            }}
+        }},
+        {"state", {
+            {"scanning", {{"type", "bool"}}},
+            {"f_start", {{"type", "number"}, {"unit", "Hz"}}},
+            {"f_end", {{"type", "number"}, {"unit", "Hz"}}},
+            {"peak_dbm", {{"type", "number"}, {"unit", "dBm"}}},
+            {"peak_freq", {{"type", "number"}, {"unit", "Hz"}}}
+        }}
+    };
+
+    if (!m_sdr_facade.setCapabilities({advert.dump()}))
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "capability advert rejected for ns sdr"
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        return;
+    }
+
+    m_sdr_facade.onInvoke([this](const std::string& id, const std::string& ns,
+                                 const std::string& act, const Json_de& params,
+                                 std::string& err) -> Json_de
+    {
+        return this->onCapabilityInvoke(id, ns, act, params, err);
+    });
+
+    m_caps_advertised = true;
+
+    m_sdr_facade.publishState("sdr", {
+        {"scanning", false},
+        {"f_start", 0},
+        {"f_end", 0},
+        {"peak_dbm", 0},
+        {"peak_freq", 0}
+    }, true);
+}
+
+
+Json_de de::sdr::CSDRMain::onCapabilityInvoke (const std::string& id,
+                                             const std::string& ns,
+                                             const std::string& act,
+                                             const Json_de& params,
+                                             std::string& err)
+{
+    UNUSED(id);
+    UNUSED(ns);
+
+    CSDRDriver& cSDRDriver = CSDRDriver::getInstance();
+
+    if (act == "scan")
+    {
+        const double f_start = params["f_start"].get<double>();
+        const double f_end   = params["f_end"].get<double>();
+
+        if (f_end <= f_start)
+        {
+            err = "f_end must be greater than f_start";
+            return Json_de();
+        }
+
+        if (m_scan_running || cSDRDriver.isScanning())
+        {
+            err = "a scan is already running - invoke sdr.stop first";
+            return Json_de();
+        }
+
+        const double threshold_dbm = params.value("threshold_dbm", -70.0);
+        const uint64_t dwell_ms = params.contains("dwell_ms")
+                                  ? params["dwell_ms"].get<uint64_t>()
+                                  : m_dwell_ms;
+
+        // optional gain: number -> fixed dB, "auto" -> SoapySDR AGC
+        if (params.contains("gain"))
+        {
+            if (params["gain"].is_number())
+            {
+                cSDRDriver.setGain(params["gain"].get<float>());
+                cSDRDriver.setAutoGain(false);
+            }
+            else if (params["gain"].is_string()
+                     && (params["gain"].get<std::string>() == "auto"))
+            {
+                cSDRDriver.setAutoGain(true);
+            }
+            else
+            {
+                err = "gain must be a number or \"auto\"";
+                return Json_de();
+            }
+        }
+
+        // ensure a connected device; reuse the legacy SET_CONFIG open path
+        if (cSDRDriver.getStatus() != ENUM_STATE::CONNECTED)
+        {
+            if (!cSDRDriver.openSDR())
+            {
+                err = "SDR device could not be opened";
+                return Json_de();
+            }
+        }
+
+        m_detector.configure(threshold_dbm, m_debounce_sweeps);
+        m_scan_f_start = f_start;
+        m_scan_f_end   = f_end;
+        m_scan_running = true;
+
+        m_sdr_facade.publishState("sdr", {
+            {"scanning", true},
+            {"f_start", f_start},
+            {"f_end", f_end}
+        });
+
+        std::thread([f_start, f_end, dwell_ms]() {
+            CSDRDriver::getInstance().startScan(f_start, f_end, dwell_ms);
+        }).detach();
+
+        return {
+            {"ok", true},
+            {"f_start", f_start},
+            {"f_end", f_end}
+        };
+    }
+
+    if (act == "stop")
+    {
+        const bool was_running = m_scan_running || cSDRDriver.isScanning();
+        if (was_running)
+        {
+            cSDRDriver.stopScan();
+            return {{"ok", true}, {"stopped", true}};
+        }
+        return {{"ok", true}, {"stopped", false}};
+    }
+
+    err = "unknown action '" + act + "'";
+    return Json_de();
 }

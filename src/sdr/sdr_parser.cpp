@@ -66,7 +66,9 @@ void CSDRParser::parseMessage (Json_de &andruav_message, const char * full_messa
                 location_info.altitude_relative             = cmd.contains("r")?cmd["r"].get<int>():0;
                 location_info.h_acc                         = cmd.contains("ha")?cmd["ha"].get<int>():0;
                 location_info.yaw                           = cmd.contains("y")?cmd["y"].get<int>():0;
-                location_info.last_access_time              = get_time_usec();
+                // monotonic: the "sdr.signal" pos freshness check (<2 s)
+                // must survive NTP/RTC clock steps.
+                location_info.last_access_time              = get_time_usec_monotonic();
                 location_info.is_new                        = true;
                 location_info.is_valid                      = true;
 

@@ -3,6 +3,8 @@
 
 #include <thread>         // std::thread
 #include <mutex>          // std::mutex, std::unique_lock
+#include <atomic>         // std::atomic
+#include <vector>         // std::vector
 
 
 
@@ -12,6 +14,7 @@
 
 #include "sdr_facade.hpp"
 #include "sdr_parser.hpp"
+#include "sdr_detector.hpp"
 
 
 #include "../de_common/helpers/json_nlohmann.hpp"
@@ -81,6 +84,20 @@ namespace sdr
             bool uninit ();
             void loopScheduler();
 
+        public:
+            // Phase-3 "sdr" capability namespace
+            void setupCapabilities ();
+            Json_de onCapabilityInvoke (const std::string& id,
+                                        const std::string& ns,
+                                        const std::string& act,
+                                        const Json_de& params,
+                                        std::string& err);
+
+            /// spectrum frame callback from CSDRDriver while scanning
+            void onScanSpectrum (const double freq_min_hz, const float freq_step_hz, const std::vector<float>& bins_magnitude);
+            /// called by CSDRDriver when the scan sweep exits
+            void onScanStopped ();
+
 
         public:
             /**
@@ -143,9 +160,27 @@ namespace sdr
 
         protected:
             void initSDRParameters();
+            void initSignalDetectParameters();
+            Json_de currentEventPosition() const;
 
         private:
             de::sdr::CSDR_Facade& m_sdr_facade = de::sdr::CSDR_Facade::getInstance();
+
+        private:
+            // "sdr" capability state
+            CSDRSignalDetector m_detector;
+            bool m_caps_advertised = false;
+            std::atomic<bool> m_scan_running{false};
+            double m_scan_f_start = 0.0;
+            double m_scan_f_end   = 0.0;
+            double m_scan_peak_dbm  = 0.0;
+            double m_scan_peak_freq = 0.0;
+
+            // signal_detect config defaults
+            double   m_ref_power_dbm    = -40.0;
+            double   m_path_loss_n      = 2.7;
+            uint32_t m_debounce_sweeps  = 3;
+            uint64_t m_dwell_ms         = 500;
 
         private:
             bool m_sending_location = true;

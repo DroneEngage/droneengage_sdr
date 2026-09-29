@@ -4,6 +4,7 @@
 #include "../de_common/de_databus/messages.hpp"
 #include "sdr_facade.hpp"
 #include "sdr_driver.hpp"
+#include "sdr_main.hpp"
 
 // #define DDEBUG 1
 
@@ -271,6 +272,11 @@ bool CSDRDriver::openSDR()
 
     m_size = m_sample_rate / 20;
 
+    if (m_gain_auto)
+    {
+        m_sdr->setGainMode(SOAPY_SDR_RX, 0, true);
+    }
+
     m_rxStream = m_sdr->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32, {});
 
     if (m_sdr->activateStream(m_rxStream, 0, 0, 0) != 0)
@@ -408,6 +414,11 @@ void CSDRDriver::startStreamingOnce()
 #endif
 
         CSDR_Facade::getInstance().sendSpectrumResultInfo("", frequency_min, frequency_step, output.size(), output.data());
+
+        if (m_scan_active)
+        {   // feed the signal detector while a "sdr.scan" sweep is running
+            CSDRMain::getInstance().onScanSpectrum(frequency_min, frequency_step, output);
+        }
         
 
         // switch back to connected state "READY"
@@ -421,4 +432,84 @@ void CSDRDriver::startStreamingOnce()
         std::cout << "ERROR:" << std::endl;
         setStatus(ENUM_STATE::CONNECTED);
     }
+}
+
+
+void CSDRDriver::tune (const double frequency_center)
+{
+    m_freq_center = frequency_center;
+    if (m_sdr != NULL)
+    {
+        m_sdr->setFrequency(SOAPY_SDR_RX, 0, "RF", m_freq_center);
+    }
+}
+
+
+/**
+ * @brief capability "sdr.scan" sweep loop. Covers [f_start_hz, f_end_hz]
+ * with sub-bands of width m_sample_rate; per band the device is retuned,
+ * one spectrum frame is captured (startStreamingOnce sends 6516 and feeds
+ * the detector), then the loop dwells dwell_ms. Repeats until stopped.
+ */
+void CSDRDriver::startScan (const double f_start_hz, const double f_end_hz, const uint64_t dwell_ms)
+{
+    // same single-streamer guard as startStreaming()
+    bool expected = false;
+    if (!m_streaming_active.compare_exchange_strong(expected, true))
+    {
+        std::cout << "SDR scan/stream already active. Ignoring duplicate scan request." << std::endl;
+        CSDRMain::getInstance().onScanStopped();
+        return;
+    }
+
+    if (m_status != ENUM_STATE::CONNECTED)
+    {
+        std::cout << "SDR scan requested but device is not connected." << std::endl;
+        m_streaming_active = false;
+        CSDRMain::getInstance().onScanStopped();
+        return;
+    }
+
+    m_exit = false;
+    m_scan_active = true;
+
+    const double span = m_sample_rate;
+    const double range = f_end_hz - f_start_hz;
+    uint64_t bands = static_cast<uint64_t>(std::ceil(range / span));
+    if (bands == 0) bands = 1;
+
+    std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "SDR scan: " << f_start_hz << " .. " << f_end_hz
+              << " Hz in " << bands << " band(s), dwell " << dwell_ms << " ms" << _NORMAL_CONSOLE_TEXT_ << std::endl;
+
+    while (!m_exit)
+    {
+        for (uint64_t b = 0; (b < bands) && !m_exit; ++b)
+        {
+            // center each sub-band inside the requested range; a range
+            // narrower than the span is covered by a single band centered
+            // on the range.
+            double fc = f_start_hz + (b + 0.5) * span;
+            const double fc_last = f_end_hz - 0.5 * span;
+            if (fc > fc_last) fc = fc_last;
+            const double fc_first = f_start_hz + 0.5 * span;
+            if (fc < fc_first) fc = 0.5 * (f_start_hz + f_end_hz);
+
+            tune(fc);
+            startStreamingOnce();
+            if (m_exit) break;
+            wait_time_nsec(0, dwell_ms * 1000000l);
+        }
+    }
+
+    m_scan_active = false;
+    m_streaming_active = false;
+    setStatus(ENUM_STATE::CONNECTED);
+
+    CSDRMain::getInstance().onScanStopped();
+}
+
+
+void CSDRDriver::stopScan ()
+{
+    pauseStreaming();
 }
