@@ -171,6 +171,10 @@ namespace sdr
             CSDRSignalDetector m_detector;
             bool m_caps_advertised = false;
             std::atomic<bool> m_scan_running{false};
+            // sdr.scan sweep thread (CSDRDriver::startScan blocks); joined
+            // before the next scan and in uninit()
+            std::thread m_scan_thread;
+            std::mutex  m_scan_thread_lock;
             double m_scan_f_start = 0.0;
             double m_scan_f_end   = 0.0;
             double m_scan_peak_dbm  = 0.0;

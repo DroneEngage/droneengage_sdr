@@ -189,10 +189,19 @@ bool de::sdr::CSDRMain::init()
 
 bool de::sdr::CSDRMain::uninit()
 {
+    // stop a running sdr.scan sweep and wait for it, so no late
+    // sdr.signal event reaches a module that is shutting down
+    CSDRDriver& cSDRDriver = CSDRDriver::getInstance();
+    if (m_scan_running || cSDRDriver.isScanning()) cSDRDriver.stopScan();
+    {
+        std::lock_guard<std::mutex> lock(m_scan_thread_lock);
+        if (m_scan_thread.joinable()) m_scan_thread.join();
+    }
+
     m_exit_thread = true;
 
     // Wait for the thread to finish
-    m_scheduler_thread.join();
+    if (m_scheduler_thread.joinable()) m_scheduler_thread.join();
     
     return true;
 }
@@ -423,12 +432,17 @@ Json_de de::sdr::CSDRMain::onCapabilityInvoke (const std::string& id,
             {"f_end", f_end}
         });
 
-        std::thread([f_start, f_end, dwell_ms]() {
-            CSDRDriver::getInstance().startScan(f_start, f_end, dwell_ms);
-        }).detach();
+        {
+            // the previous sweep has ended (checked above); reap its thread
+            std::lock_guard<std::mutex> lock(m_scan_thread_lock);
+            if (m_scan_thread.joinable()) m_scan_thread.join();
+            m_scan_thread = std::thread([f_start, f_end, dwell_ms]() {
+                CSDRDriver::getInstance().startScan(f_start, f_end, dwell_ms);
+            });
+        }
 
+        // "ok" lives in the result envelope, not in data
         return {
-            {"ok", true},
             {"f_start", f_start},
             {"f_end", f_end}
         };
@@ -440,9 +454,9 @@ Json_de de::sdr::CSDRMain::onCapabilityInvoke (const std::string& id,
         if (was_running)
         {
             cSDRDriver.stopScan();
-            return {{"ok", true}, {"stopped", true}};
+            return {{"stopped", true}};
         }
-        return {{"ok", true}, {"stopped", false}};
+        return {{"stopped", false}};
     }
 
     err = "unknown action '" + act + "'";

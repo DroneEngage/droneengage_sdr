@@ -298,7 +298,10 @@ void uninit ()
     #ifdef DEBUG
     std::cout <<__FILE__ << "." << __FUNCTION__ << " line:" << __LINE__ << "  "  << _LOG_CONSOLE_TEXT << "DEBUG: Unint" << _NORMAL_CONSOLE_TEXT_ << std::endl;
     #endif
-    
+
+    // stops and joins a running scan before the bus goes away
+    cSDRMain.uninit();
+
     cModule.uninit();
 
     #ifdef DEBUG
