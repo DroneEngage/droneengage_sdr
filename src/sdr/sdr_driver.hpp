@@ -227,7 +227,7 @@ namespace sdr
                 return static_cast<float>(ENUM_DECODING_MODE::MODE_RAW);
             }
 
-            inline std::vector<SoapySDR::Kwargs> get_device_agrs() const 
+            inline std::vector<SoapySDR::Kwargs> get_device_agrs() const
             {
                 return m_device_args;
             }
@@ -236,6 +236,19 @@ namespace sdr
 
             void setSDRDriverIndex(const int  sdr_driver_index);
             void setSDRDriverByName(const std::string sdr_driver);
+
+            /// runtime simulation: when enabled a "virtualSDR" device is
+            /// appended to listDevices() and, if selected, synthesizes IQ
+            /// instead of using SoapySDR hardware.
+            inline void setVirtualSDREnabled (const bool enabled)
+            {
+                m_virtual_sdr_enabled = enabled;
+            }
+
+            inline bool isVirtualSDR() const
+            {
+                return m_virtual_sdr_active;
+            }
 
         private:
 
@@ -275,6 +288,8 @@ namespace sdr
             std::atomic<bool> m_streaming_active{false}; // prevents overlapping streaming threads/loops
             std::atomic<bool> m_scan_active{false};      // true while a "sdr.scan" sweep is running
             bool m_gain_auto = false;                    // SoapySDR automatic gain control
+            bool m_virtual_sdr_enabled = false;          // "virtualSDR" listed in enumerate
+            bool m_virtual_sdr_active = false;           // "virtualSDR" selected and opened
 
             std::mutex m_lock;
     };

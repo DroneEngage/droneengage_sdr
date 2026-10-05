@@ -13,16 +13,16 @@
   // Using serial interface: static port 
   "sdr_config":
   {
-    "driver"  : "RTLSDRBlog", //soapyMiri",
+    "driver"  : "virtualSDR", // simulated device; set to a real SoapySDR driver e.g. "RTLSDRBlog", //soapyMiri",
     "location": {
         "lng": 1491659260,
         "lat": -353538460,
-        "alt": 120000 
+        "alt_mm": 120000
     }
     // "location": {
     //     "lng": 376042030,
     //     "lat": 557708990,
-    //     "alt": 120000  in mm
+    //     "alt_mm": 120000
     // }
   },
 
@@ -41,6 +41,29 @@
   "sdr_scan":
   {
     "dwell_ms": 500   // dwell per sub-band when dwell_ms is not passed
+  },
+
+  // simulation: a "virtualSDR" device is added to the device list when
+  // "enabled" (also auto-enabled when sdr_config.driver is "virtualSDR").
+  // It synthesizes I/Q: a Gaussian noise floor plus "emitters". An emitter
+  // with "power_dbm" shows a fixed level; an emitter with "pos" (degE7,
+  // same style as sdr_config.location) gets its rssi from the path-loss
+  // model rssi = ref_dbm_1m - 10*path_loss_n*log10(distance_m) against the
+  // unit location (9102 updates or sdr_config.location, else
+  // fallback_distance_m) - so sdr.signal radius_m shrinks on approach.
+  "virtual_sdr":
+  {
+    "enabled": true,
+    "realtime": true,            // pace sample production at sample_rate like a real device
+    "noise_floor_dbm": -95,
+    "seed": 7,                   // deterministic output
+    "fallback_distance_m": 1000, // positioned emitters when unit location is unknown
+    "emitters": [
+      { "freq_hz": 868400000, "power_dbm": -60, "bw_hz": 20000, "drift_hz_per_s": 0 },
+      { "freq_hz": 869100000,
+        "pos": {"lat": -353538460, "lng": 1491659260},
+        "ref_dbm_1m": -30, "path_loss_n": 2.7, "bw_hz": 12500 }
+    ]
   },
 
   

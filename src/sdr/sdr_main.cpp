@@ -9,6 +9,7 @@
 #include "sdr_main.hpp"
 #include "sdr_facade.hpp"
 #include "sdr_driver.hpp"
+#include "sdr_virtual.hpp"
 #include "sdr_radius.hpp"
 
 
@@ -103,7 +104,10 @@ void de::sdr::CSDRMain::initSDRParameters()
                 m_unit_location_info.longitude = unit_location["lng"].get<int>();
                 m_unit_location_info.latitude = unit_location["lat"].get<int>();
                 m_unit_location_info.altitude = INT32_MIN; // invalid
-                m_unit_location_info.altitude_relative = unit_location["alt"].get<int>();
+                // "alt_mm" (preferred, mm) with "alt" fallback for older configs
+                m_unit_location_info.altitude_relative = unit_location.contains("alt_mm")
+                    ? unit_location["alt_mm"].get<int>()
+                    : unit_location["alt"].get<int>();
                 m_unit_location_info.is_new = true;
                 m_unit_location_info.is_valid = true;
                                             
@@ -168,13 +172,49 @@ void de::sdr::CSDRMain::initSignalDetectParameters()
 }
 
 
+/**
+ * @brief "virtual_sdr" config block: enables the simulated "virtualSDR"
+ * device (also auto-enabled when sdr_config.driver is "virtualSDR") and
+ * passes the RF scene (noise floor, emitters, seed, realtime pacing) to
+ * CSDRVirtualDevice. Must run before setSDRDriverByName(), which calls
+ * listDevices().
+ */
+void de::sdr::CSDRMain::initVirtualSDRParameters()
+{
+    const Json_de& jsonConfig = de::CConfigFile::getInstance().GetConfigJSON();
+
+    bool virtual_sdr_enabled = (m_driver == "virtualSDR");
+    Json_de virtual_sdr;
+
+    if (jsonConfig.contains("virtual_sdr"))
+    {
+        virtual_sdr = jsonConfig["virtual_sdr"];
+        if (virtual_sdr.contains("enabled") && virtual_sdr["enabled"].is_boolean())
+        {
+            virtual_sdr_enabled = virtual_sdr["enabled"].get<bool>();
+        }
+    }
+
+    CSDRDriver::getInstance().setVirtualSDREnabled(virtual_sdr_enabled);
+    if (virtual_sdr_enabled)
+    {
+        CSDRVirtualDevice::getInstance().configure(virtual_sdr);
+    }
+
+    std::cout << _LOG_CONSOLE_BOLD_TEXT << "Virtual SDR: " << _INFO_CONSOLE_TEXT
+              << (virtual_sdr_enabled ? "enabled" : "disabled")
+              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+}
+
+
 bool de::sdr::CSDRMain::init()
 {
 
     initSDRParameters();
     initSignalDetectParameters();
+    initVirtualSDRParameters();
 
-    
+
     CSDRDriver::getInstance().setSDRDriverByName(m_driver);
     //CSDRDriver::getInstance().setSDRDriverIndex(0);
     CSDRDriver::getInstance().init();

@@ -5,6 +5,7 @@
 #include "sdr_facade.hpp"
 #include "sdr_driver.hpp"
 #include "sdr_main.hpp"
+#include "sdr_virtual.hpp"
 
 // #define DDEBUG 1
 
@@ -43,6 +44,19 @@ void CSDRDriver::listDevices()
     m_device_args.clear();
 
     m_device_args = SoapySDR::Device::enumerate();
+
+    // "virtualSDR" is appended last so real devices keep their indices.
+    // It is always present when enabled - even with zero real devices -
+    // which is what makes the module detectable/usable in simulation.
+    if (m_virtual_sdr_enabled)
+    {
+        SoapySDR::Kwargs virtual_device;
+        virtual_device["driver"] = "virtualSDR";
+        virtual_device["label"]  = "DroneEngage Virtual SDR";
+        virtual_device["serial"] = "virtualSDR-0";
+        virtual_device["index"]  = std::to_string(m_device_args.size());
+        m_device_args.push_back(virtual_device);
+    }
 
     std::cout << "Number of SDR Devices Found: " << (long)m_device_args.size() << std::endl;
 
@@ -109,11 +123,18 @@ void CSDRDriver::setSDRDriverByName(const std::string sdr_driver)
                 {
                     m_sdr_index = i;
                     m_sdr_driver = it->second;
+                    return;
                 }
-                return;
+                // "driver" key seen and it does not match: keep scanning
+                // the remaining devices instead of returning on the first
+                // one - required so "virtualSDR" (appended last) can be
+                // selected while real devices are also present.
+                break;
             }
         }
     }
+
+    std::cout << "SDR Driver '" << sdr_driver << "' not found." << std::endl;
 }
 
 bool CSDRDriver::closeSDR()
@@ -237,58 +258,75 @@ bool CSDRDriver::openSDR()
 
     // Open SDR Device.
     std::cout << "m_sdr_driver: " << m_sdr_driver << " m_sdr_index: " << m_sdr_index << std::endl;
-    std::string connection = m_sdr_driver + ",index=" + std::to_string(m_sdr_index);
-    m_sdr = SoapySDR::Device::make(connection);
 
-    if (m_sdr == NULL)
+    m_virtual_sdr_active = (m_sdr_driver == "virtualSDR");
+
+    if (m_virtual_sdr_active)
     {
-        const std::string error_msg = "No SDR device found.";
-        std::cout << error_msg << std::endl;
-        cSDR_Facade.sendErrorMessage(std::string(), 0, ERROR_TYPE_ERROR_P2P, NOTIFICATION_TYPE_ERROR, error_msg);
-        setStatus(ENUM_STATE::ERROR);
-        return false;
+        // simulation device: no SoapySDR open/stream; the shared FFT
+        // buffers and plan below are allocated exactly like the real path.
+        m_max_tx_unit = 131072;
+
+        std::cout << "MCU: " << m_max_tx_unit << std::endl;
+
+        setStatus(ENUM_STATE::CONNECTED);
+        cSDR_Facade.sendErrorMessage(std::string(), 0, ERROR_TYPE_ERROR_P2P, NOTIFICATION_TYPE_INFO, "SDR is Active (virtualSDR).");
     }
+    else
+    {
+        std::string connection = m_sdr_driver + ",index=" + std::to_string(m_sdr_index);
+        m_sdr = SoapySDR::Device::make(connection);
 
-    setStatus(ENUM_STATE::CONNECTED);
-    cSDR_Facade.sendErrorMessage(std::string(), 0, ERROR_TYPE_ERROR_P2P, NOTIFICATION_TYPE_INFO, "SDR is Active.");
+        if (m_sdr == NULL)
+        {
+            const std::string error_msg = "No SDR device found.";
+            std::cout << error_msg << std::endl;
+            cSDR_Facade.sendErrorMessage(std::string(), 0, ERROR_TYPE_ERROR_P2P, NOTIFICATION_TYPE_ERROR, error_msg);
+            setStatus(ENUM_STATE::ERROR);
+            return false;
+        }
 
-    m_sdr->setFrequency(SOAPY_SDR_RX, 0, "RF", m_freq_center);
+        setStatus(ENUM_STATE::CONNECTED);
+        cSDR_Facade.sendErrorMessage(std::string(), 0, ERROR_TYPE_ERROR_P2P, NOTIFICATION_TYPE_INFO, "SDR is Active.");
+
+        m_sdr->setFrequency(SOAPY_SDR_RX, 0, "RF", m_freq_center);
 
 #ifdef DDEBUG
-    std::cout << "m_freq_center:" << m_freq_center << std::endl;
+        std::cout << "m_freq_center:" << m_freq_center << std::endl;
 #endif
 
-    m_sdr->setSampleRate(SOAPY_SDR_RX, 0, m_sample_rate);
+        m_sdr->setSampleRate(SOAPY_SDR_RX, 0, m_sample_rate);
 
 #ifdef DDEBUG
-    std::cout << "m_sample_rate:" << m_sample_rate << std::endl;
+        std::cout << "m_sample_rate:" << m_sample_rate << std::endl;
 #endif
 
-    m_sdr->setGain(SOAPY_SDR_RX, 0, m_gain);
+        m_sdr->setGain(SOAPY_SDR_RX, 0, m_gain);
 
 #ifdef DDEBUG
-    std::cout << "m_gain:" << m_gain << std::endl;
+        std::cout << "m_gain:" << m_gain << std::endl;
 #endif
 
-    m_size = m_sample_rate / 20;
+        m_size = m_sample_rate / 20;
 
-    if (m_gain_auto)
-    {
-        m_sdr->setGainMode(SOAPY_SDR_RX, 0, true);
+        if (m_gain_auto)
+        {
+            m_sdr->setGainMode(SOAPY_SDR_RX, 0, true);
+        }
+
+        m_rxStream = m_sdr->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32, {});
+
+        if (m_sdr->activateStream(m_rxStream, 0, 0, 0) != 0)
+        {
+            std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "ERROR: " << _TEXT_BOLD_HIGHTLITED_ << "Could not activate stream." << _NORMAL_CONSOLE_TEXT_ << std::endl;
+            setStatus(ENUM_STATE::ERROR);
+            return false;
+        }
+
+        m_max_tx_unit = m_sdr->getStreamMTU(m_rxStream);
+
+        std::cout << "MCU: " << m_max_tx_unit << std::endl;
     }
-
-    m_rxStream = m_sdr->setupStream(SOAPY_SDR_RX, SOAPY_SDR_CF32, {});
-
-    if (m_sdr->activateStream(m_rxStream, 0, 0, 0) != 0)
-    {
-        std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "ERROR: " << _TEXT_BOLD_HIGHTLITED_ << "Could not activate stream." << _NORMAL_CONSOLE_TEXT_ << std::endl;
-        setStatus(ENUM_STATE::ERROR);
-        return false;
-    }
-
-    m_max_tx_unit = m_sdr->getStreamMTU(m_rxStream);
-
-    std::cout << "MCU: " << m_max_tx_unit << std::endl;
 
     // Allocate buffers for FFT
     buff1 = std::vector<float> ((int)m_sample_rate * 2);// new float[(int)m_sample_rate * 2];
@@ -301,6 +339,12 @@ bool CSDRDriver::openSDR()
      * and FFTW_ESTIMATE is a flag that tells FFTW to use a simple, fast strategy for planning.
      */
     p1 = fftwf_plan_dft_1d(m_sample_rate, (fftwf_complex *)buff1.data(), (fftwf_complex *)buff2.data(), FFTW_FORWARD, FFTW_ESTIMATE);
+
+    if (m_virtual_sdr_active)
+    {
+        CSDRVirtualDevice::getInstance().setGain(m_gain);
+        CSDRVirtualDevice::getInstance().setSampleParams(m_freq_center, m_sample_rate, (size_t)m_sample_rate);
+    }
 
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "Initialized SDR with sample rate: " << m_sample_rate << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
@@ -329,6 +373,18 @@ void CSDRDriver::startStreamingOnce()
         uint numElems;
         out = buff1.data();
 
+        if (m_virtual_sdr_active)
+        {
+            // positioned emitters track the unit location once per frame
+            CSDRMain& cSDRMain = CSDRMain::getInstance();
+            ANDRUAV_UNIT_LOCATION& location_info = cSDRMain.getUnitLocationInfo();
+            CSDRVirtualDevice::getInstance().setUnitPosition(
+                location_info.is_valid,
+                location_info.latitude * 1e-7,
+                location_info.longitude * 1e-7);
+            CSDRVirtualDevice::getInstance().setGain(m_gain);
+        }
+
 #ifdef DDEBUG
         std::cout << " ============= rec:" << rec << std::endl;
 #endif
@@ -346,7 +402,22 @@ void CSDRDriver::startStreamingOnce()
 #endif
 
             // IMPORTANT: DO READING HERE
-            int ret = m_sdr->readStream(m_rxStream, buffs, numElems, flags, timeNs, 100000L);
+            int ret;
+            if (m_virtual_sdr_active)
+            {
+                ret = (int)CSDRVirtualDevice::getInstance().readSamples(out, numElems);
+
+                if (CSDRVirtualDevice::getInstance().isRealtime())
+                {
+                    // a real readStream blocks for num_elems/sample_rate;
+                    // pace the virtual device the same way
+                    wait_time_nsec(0, (long)((double)numElems / m_sample_rate * 1e9));
+                }
+            }
+            else
+            {
+                ret = m_sdr->readStream(m_rxStream, buffs, numElems, flags, timeNs, 100000L);
+            }
 
             if (ret < 0)
             {
@@ -438,6 +509,10 @@ void CSDRDriver::startStreamingOnce()
 void CSDRDriver::tune (const double frequency_center)
 {
     m_freq_center = frequency_center;
+    if (m_virtual_sdr_active)
+    {
+        CSDRVirtualDevice::getInstance().setSampleParams(m_freq_center, m_sample_rate, (size_t)m_sample_rate);
+    }
     if (m_sdr != NULL)
     {
         m_sdr->setFrequency(SOAPY_SDR_RX, 0, "RF", m_freq_center);

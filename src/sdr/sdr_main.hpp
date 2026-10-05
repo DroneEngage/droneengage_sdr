@@ -21,7 +21,7 @@
 using Json_de = nlohmann::json;
 
 
-typedef struct {
+typedef struct andruavUnitLocation {
 
     int32_t latitude = 0;
     int32_t longitude = 0;
@@ -161,6 +161,7 @@ namespace sdr
         protected:
             void initSDRParameters();
             void initSignalDetectParameters();
+            void initVirtualSDRParameters();
             Json_de currentEventPosition() const;
 
         private:

@@ -7,3 +7,4 @@ de_sdr.local
 *.sh
 !build.sh
 test/test_sdr_detector
+test/test_virtual_sdr

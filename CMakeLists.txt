@@ -33,7 +33,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 1)
-set(BUGFIX_VERSION 6)
+set(BUGFIX_VERSION 7)
 
 if(EXISTS ${VERSION_FILE})
     file(READ ${VERSION_FILE} CURRENT_VERSION)
@@ -76,7 +76,6 @@ message(STATUS "Building version: ${__APP__VERSION__}")
 message(STATUS "To change major/minor/bugfix versions, edit MAJOR_VERSION, MINOR_VERSION, and BUGFIX_VERSION above")
 
 SET (__APP__VERSION__ "${__APP__VERSION__}")
->>>>>>> origin_local/master
 add_definitions( -D__APP__VERSION__="${__APP__VERSION__}")
 project(DE_SDR VERSION "${__APP__VERSION__}")
 

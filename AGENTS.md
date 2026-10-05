@@ -27,6 +27,13 @@ holds vendored deps.
 
 - `de_sdr.config.module.json` — module config (WebClient UI).
 - `de_sdr.local` — instance identity (in `bin/`).
+- `virtual_sdr` block in the module config — simulation mode: a
+  `virtualSDR` device is appended to device enumeration (`enabled`, or
+  auto when `sdr_config.driver` = `"virtualSDR"`). Synthesizes IQ (noise
+  floor + `emitters`, incl. geo-positioned `pos` emitters with
+  path-loss RSSI vs unit location) through the real FFT → 6516 →
+  `sdr.signal` pipeline. `realtime` paces reads at `sample_rate`;
+  `seed` makes output deterministic.
 
 ## Source layout
 
