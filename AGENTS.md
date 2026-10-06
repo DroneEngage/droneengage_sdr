@@ -1,4 +1,4 @@
-# AGENTS.md — drone_engage_sdr_module
+# AGENTS.md — droneengage_sdr_module
 
 DroneEngage SDR module (`de_sdr`). Software-defined radio module for the
 DroneEngage bus. C++17. See parent `../AGENTS.md` for workspace
