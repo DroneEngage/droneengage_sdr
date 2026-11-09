@@ -1,7 +1,7 @@
 #include <cmath>
 
 #include "../de_common/helpers/helpers.hpp"
-#include "../de_common/helpers/geo_projection.hpp"
+#include "../de_common/de_libs/geo_projection.hpp"
 
 #include "sdr_virtual.hpp"
 
