@@ -6,11 +6,35 @@
 #include "../version.h"
 #include "../de_common/de_databus/configFile.hpp"
 #include "../de_common/de_databus/localConfigFile.hpp"
+#include "../de_common/de_databus/cap_schema.hpp"
 #include "sdr_main.hpp"
 #include "sdr_facade.hpp"
 #include "sdr_driver.hpp"
 #include "sdr_virtual.hpp"
 #include "sdr_radius.hpp"
+
+
+// "sdr" capability wire names (de.cap/1): one definition shared by the
+// advert, the invoke dispatcher and the publishState()/fireEvent()
+// calls - a free-text typo would compile and break the contract silently.
+#define SDR_CAP_NS                  "sdr"
+#define SDR_CAP_ACTION_SCAN         "scan"
+#define SDR_CAP_ACTION_STOP         "stop"
+#define SDR_CAP_EVENT_SIGNAL        "signal"
+#define SDR_CAP_F_START             "f_start"
+#define SDR_CAP_F_END               "f_end"
+#define SDR_CAP_THRESHOLD_DBM       "threshold_dbm"
+#define SDR_CAP_DWELL_MS            "dwell_ms"
+#define SDR_CAP_GAIN                "gain"
+#define SDR_CAP_FREQ                "freq"
+#define SDR_CAP_RSSI_DBM            "rssi_dbm"
+#define SDR_CAP_POS                 "pos"
+#define SDR_CAP_RADIUS_M            "radius_m"
+#define SDR_CAP_SNR_DB              "snr_db"
+#define SDR_CAP_SCANNING            "scanning"
+#define SDR_CAP_PEAK_DBM            "peak_dbm"
+#define SDR_CAP_PEAK_FREQ           "peak_freq"
+#define SDR_CAP_STOPPED             "stopped"
 
 
 
@@ -301,18 +325,18 @@ void de::sdr::CSDRMain::onScanSpectrum (const double freq_min_hz, const float fr
     m_scan_peak_freq = detection.freq_hz;
 
     Json_de payload = {
-        {"freq",      detection.freq_hz},
-        {"rssi_dbm",  detection.rssi_dbm},
-        {"pos",       currentEventPosition()},
-        {"radius_m",  sdrEstimateRadiusM(detection.rssi_dbm, m_ref_power_dbm, m_path_loss_n)},
-        {"snr_db",    detection.snr_db}
+        {SDR_CAP_FREQ,     detection.freq_hz},
+        {SDR_CAP_RSSI_DBM, detection.rssi_dbm},
+        {SDR_CAP_POS,      currentEventPosition()},
+        {SDR_CAP_RADIUS_M, sdrEstimateRadiusM(detection.rssi_dbm, m_ref_power_dbm, m_path_loss_n)},
+        {SDR_CAP_SNR_DB,   detection.snr_db}
     };
 
-    m_sdr_facade.fireEvent("sdr", "signal", payload);
+    m_sdr_facade.fireEvent(SDR_CAP_NS, SDR_CAP_EVENT_SIGNAL, payload);
 
-    m_sdr_facade.publishState("sdr", {
-        {"peak_dbm",  m_scan_peak_dbm},
-        {"peak_freq", m_scan_peak_freq}
+    m_sdr_facade.publishState(SDR_CAP_NS, {
+        {SDR_CAP_PEAK_DBM,  m_scan_peak_dbm},
+        {SDR_CAP_PEAK_FREQ, m_scan_peak_freq}
     });
 }
 
@@ -323,54 +347,41 @@ void de::sdr::CSDRMain::onScanStopped ()
     m_scan_running = false;
     m_detector.reset();
 
-    m_sdr_facade.publishState("sdr", {{"scanning", false}});
+    m_sdr_facade.publishState(SDR_CAP_NS, {{SDR_CAP_SCANNING, false}});
 }
 
 
 void de::sdr::CSDRMain::setupCapabilities ()
 {
-    Json_de advert = {
-        {"schema", "de.cap/1"},
-        {"ns", "sdr"},
-        {"module", "de_sdr"},
-        {"ver", version_string},
-        {"actions", {
-            {"scan", {
-                {"desc", "Sweep [f_start, f_end] and report detected signals as sdr.signal area events"},
-                {"params", {
-                    {"f_start", {{"type", "number"}, {"unit", "Hz"}, {"min", 1}}},
-                    {"f_end", {{"type", "number"}, {"unit", "Hz"}, {"min", 1}}},
-                    {"threshold_dbm", {{"type", "number"}, {"unit", "dBm"}, {"default", -70}}},
-                    {"dwell_ms", {{"type", "int"}, {"unit", "ms"}, {"min", 0}, {"default", (int)m_dwell_ms}}},
-                    {"gain", {{"type", {"number", "string"}}, {"optional", true}, {"desc", "gain dB or \"auto\""}}}
-                }},
-                {"timeout_s", 10}
-            }},
-            {"stop", {
-                {"desc", "Stop the running scan sweep"},
-                {"timeout_s", 10}
-            }}
-        }},
-        {"events", {
-            {"signal", {
-                {"desc", "Spectrum peak above threshold, debounced"},
-                {"payload", {
-                    {"freq", {{"type", "number"}, {"unit", "Hz"}}},
-                    {"rssi_dbm", {{"type", "number"}, {"unit", "dBm"}}},
-                    {"pos", {{"type", "geo"}}},
-                    {"radius_m", {{"type", "number"}, {"unit", "m"}}},
-                    {"snr_db", {{"type", "number"}, {"unit", "dB"}}}
-                }}
-            }}
-        }},
-        {"state", {
-            {"scanning", {{"type", "bool"}}},
-            {"f_start", {{"type", "number"}, {"unit", "Hz"}}},
-            {"f_end", {{"type", "number"}, {"unit", "Hz"}}},
-            {"peak_dbm", {{"type", "number"}, {"unit", "dBm"}}},
-            {"peak_freq", {{"type", "number"}, {"unit", "Hz"}}}
-        }}
-    };
+    de::comm::CCapAdvert advert;
+    advert.reset(SDR_CAP_NS, "de_sdr", version_string);
+
+    advert.action(SDR_CAP_ACTION_SCAN, de::comm::CCapAction()
+        .desc("Sweep [f_start, f_end] and report detected signals as sdr.signal area events")
+        .param(SDR_CAP_F_START,       de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("Hz").min(1))
+        .param(SDR_CAP_F_END,         de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("Hz").min(1))
+        .param(SDR_CAP_THRESHOLD_DBM, de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("dBm").defaultValue(-70))
+        .param(SDR_CAP_DWELL_MS,      de::comm::CCapParam(de::comm::CAP_TYPE_INT).unit("ms").min(0).defaultValue((int)m_dwell_ms))
+        .param(SDR_CAP_GAIN,          de::comm::CCapParam(Json_de{de::comm::CAP_TYPE_NUMBER, de::comm::CAP_TYPE_STRING}).optional().desc("gain dB or \"auto\""))
+        .timeout_s(10));
+
+    advert.action(SDR_CAP_ACTION_STOP, de::comm::CCapAction()
+        .desc("Stop the running scan sweep")
+        .timeout_s(10));
+
+    advert.event(SDR_CAP_EVENT_SIGNAL, de::comm::CCapEvent()
+        .desc("Spectrum peak above threshold, debounced")
+        .param(SDR_CAP_FREQ,     de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("Hz"))
+        .param(SDR_CAP_RSSI_DBM, de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("dBm"))
+        .param(SDR_CAP_POS,      de::comm::CCapParam(de::comm::CAP_TYPE_GEO))
+        .param(SDR_CAP_RADIUS_M, de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("m"))
+        .param(SDR_CAP_SNR_DB,   de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("dB")));
+
+    advert.state(SDR_CAP_SCANNING,  de::comm::CCapParam(de::comm::CAP_TYPE_BOOL));
+    advert.state(SDR_CAP_F_START,   de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("Hz"));
+    advert.state(SDR_CAP_F_END,     de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("Hz"));
+    advert.state(SDR_CAP_PEAK_DBM,  de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("dBm"));
+    advert.state(SDR_CAP_PEAK_FREQ, de::comm::CCapParam(de::comm::CAP_TYPE_NUMBER).unit("Hz"));
 
     if (!m_sdr_facade.setCapabilities({advert.dump()}))
     {
@@ -388,12 +399,12 @@ void de::sdr::CSDRMain::setupCapabilities ()
 
     m_caps_advertised = true;
 
-    m_sdr_facade.publishState("sdr", {
-        {"scanning", false},
-        {"f_start", 0},
-        {"f_end", 0},
-        {"peak_dbm", 0},
-        {"peak_freq", 0}
+    m_sdr_facade.publishState(SDR_CAP_NS, {
+        {SDR_CAP_SCANNING, false},
+        {SDR_CAP_F_START, 0},
+        {SDR_CAP_F_END, 0},
+        {SDR_CAP_PEAK_DBM, 0},
+        {SDR_CAP_PEAK_FREQ, 0}
     }, true);
 }
 
@@ -409,10 +420,10 @@ Json_de de::sdr::CSDRMain::onCapabilityInvoke (const std::string& id,
 
     CSDRDriver& cSDRDriver = CSDRDriver::getInstance();
 
-    if (act == "scan")
+    if (act == SDR_CAP_ACTION_SCAN)
     {
-        const double f_start = params["f_start"].get<double>();
-        const double f_end   = params["f_end"].get<double>();
+        const double f_start = params[SDR_CAP_F_START].get<double>();
+        const double f_end   = params[SDR_CAP_F_END].get<double>();
 
         if (f_end <= f_start)
         {
@@ -426,21 +437,21 @@ Json_de de::sdr::CSDRMain::onCapabilityInvoke (const std::string& id,
             return Json_de();
         }
 
-        const double threshold_dbm = params.value("threshold_dbm", -70.0);
-        const uint64_t dwell_ms = params.contains("dwell_ms")
-                                  ? params["dwell_ms"].get<uint64_t>()
+        const double threshold_dbm = params.value(SDR_CAP_THRESHOLD_DBM, -70.0);
+        const uint64_t dwell_ms = params.contains(SDR_CAP_DWELL_MS)
+                                  ? params[SDR_CAP_DWELL_MS].get<uint64_t>()
                                   : m_dwell_ms;
 
         // optional gain: number -> fixed dB, "auto" -> SoapySDR AGC
-        if (params.contains("gain"))
+        if (params.contains(SDR_CAP_GAIN))
         {
-            if (params["gain"].is_number())
+            if (params[SDR_CAP_GAIN].is_number())
             {
-                cSDRDriver.setGain(params["gain"].get<float>());
+                cSDRDriver.setGain(params[SDR_CAP_GAIN].get<float>());
                 cSDRDriver.setAutoGain(false);
             }
-            else if (params["gain"].is_string()
-                     && (params["gain"].get<std::string>() == "auto"))
+            else if (params[SDR_CAP_GAIN].is_string()
+                     && (params[SDR_CAP_GAIN].get<std::string>() == "auto"))
             {
                 cSDRDriver.setAutoGain(true);
             }
@@ -466,10 +477,10 @@ Json_de de::sdr::CSDRMain::onCapabilityInvoke (const std::string& id,
         m_scan_f_end   = f_end;
         m_scan_running = true;
 
-        m_sdr_facade.publishState("sdr", {
-            {"scanning", true},
-            {"f_start", f_start},
-            {"f_end", f_end}
+        m_sdr_facade.publishState(SDR_CAP_NS, {
+            {SDR_CAP_SCANNING, true},
+            {SDR_CAP_F_START, f_start},
+            {SDR_CAP_F_END, f_end}
         });
 
         {
@@ -483,20 +494,20 @@ Json_de de::sdr::CSDRMain::onCapabilityInvoke (const std::string& id,
 
         // "ok" lives in the result envelope, not in data
         return {
-            {"f_start", f_start},
-            {"f_end", f_end}
+            {SDR_CAP_F_START, f_start},
+            {SDR_CAP_F_END, f_end}
         };
     }
 
-    if (act == "stop")
+    if (act == SDR_CAP_ACTION_STOP)
     {
         const bool was_running = m_scan_running || cSDRDriver.isScanning();
         if (was_running)
         {
             cSDRDriver.stopScan();
-            return {{"stopped", true}};
+            return {{SDR_CAP_STOPPED, true}};
         }
-        return {{"stopped", false}};
+        return {{SDR_CAP_STOPPED, false}};
     }
 
     err = "unknown action '" + act + "'";
