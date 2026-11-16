@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <map>
+#include <utility>
 #include <vector>
 
 namespace de
@@ -32,9 +33,12 @@ namespace sdr
      * Afterwards events are throttled to at most one per throttle_s seconds
      * per frequency bin (freq_hz quantised to freq_step_hz), except that a
      * peak rising >= rise_db dB over the last reported RSSI fires
-     * immediately. Both the debounce count and the throttle table are reset
-     * on configure()/reset() and whenever a frame has no above-threshold
-     * peak.
+     * immediately. Debounce state is kept per band (the frame's frequency
+     * range), so in a multi-band scan a below-threshold frame from one
+     * band does not reset another band's count. All band state and the
+     * throttle table are reset on configure()/reset(), and a band's
+     * debounce resets whenever a frame of that band has no
+     * above-threshold peak.
      */
     class CSDRSignalDetector
     {
@@ -72,9 +76,16 @@ namespace sdr
             double   m_throttle_s       = 3.0;
             double   m_rise_db          = 6.0;
 
-            // debounce state: candidate peak frequency + consecutive hits
-            double   m_candidate_freq_hz = 0.0;
-            uint32_t m_consec            = 0;
+            // debounce state per band, keyed by the frame's frequency
+            // range {freq_min_hz, span_hz}: in a multi-band scan the
+            // sweeps alternate between bands and must not share one
+            // counter (MP-0459)
+            struct BandDebounce
+            {
+                double   candidate_freq_hz = 0.0;
+                uint32_t consec            = 0;
+            };
+            std::map<std::pair<int64_t,int64_t>, BandDebounce> m_band_state;
 
             // per-frequency throttle: quantised bin -> {last fired s, rssi}
             std::map<int64_t, std::pair<double,double>> m_last_fired;

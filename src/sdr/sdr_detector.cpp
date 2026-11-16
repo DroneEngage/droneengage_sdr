@@ -21,8 +21,7 @@ void CSDRSignalDetector::configure (const double threshold_dbm,
 
 void CSDRSignalDetector::reset ()
 {
-    m_consec = 0;
-    m_candidate_freq_hz = 0.0;
+    m_band_state.clear();
     m_last_fired.clear();
 }
 
@@ -35,9 +34,15 @@ bool CSDRSignalDetector::processSweep (const double freq_min_hz,
 {
     if (bins_dbm.empty() || (freq_step_hz <= 0.0))
     {
-        m_consec = 0;
         return false;
     }
+
+    // the frame's frequency range identifies its band; a frame that
+    // carries no above-threshold peak resets only its own band
+    const std::pair<int64_t,int64_t> band_key = {
+        static_cast<int64_t>(std::llround(freq_min_hz)),
+        static_cast<int64_t>(std::llround(freq_step_hz * bins_dbm.size()))};
+    BandDebounce& band = m_band_state[band_key];
 
     // strongest bin
     const auto peak_it = std::max_element(bins_dbm.begin(), bins_dbm.end());
@@ -47,22 +52,23 @@ bool CSDRSignalDetector::processSweep (const double freq_min_hz,
 
     if (peak_dbm < m_threshold_dbm)
     {
-        m_consec = 0;
+        band.consec = 0;
         return false;
     }
 
     // debounce: same bin cluster (within one step) on consecutive frames
-    if ((m_consec > 0) && (std::fabs(peak_freq_hz - m_candidate_freq_hz) <= freq_step_hz))
+    // of this band
+    if ((band.consec > 0) && (std::fabs(peak_freq_hz - band.candidate_freq_hz) <= freq_step_hz))
     {
-        ++m_consec;
+        ++band.consec;
     }
     else
     {
-        m_consec = 1;
+        band.consec = 1;
     }
-    m_candidate_freq_hz = peak_freq_hz;
+    band.candidate_freq_hz = peak_freq_hz;
 
-    if (m_consec < m_debounce_sweeps) return false;
+    if (band.consec < m_debounce_sweeps) return false;
 
     // throttle: max one event per throttle_s per frequency bin, unless the
     // RSSI improved by rise_db over the last reported value.

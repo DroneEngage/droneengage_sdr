@@ -192,8 +192,64 @@ static bool test_radius_estimator_table ()
 }
 
 
+/// MP-0459: in a multi-band scan the sweeps alternate between bands. A
+/// below-threshold frame from band B must not reset band A's debounce —
+/// an emitter visible in a single band still has to fire.
+static bool test_multiband_scan_single_band_emitter_fires ()
+{
+    std::cout << "Testing: single-band emitter fires during multi-band scan..." << std::endl;
+
+    CSDRSignalDetector det;
+    det.configure(-70.0, 3);
+    SDR_Detection out;
+
+    // band A 868 MHz carries the emitter, band B 433 MHz is noise only;
+    // sweeps alternate like the p5_sdr_watch scenario
+    double t = 0.0;
+    bool fired = false;
+    for (int s = 0; s < 8 && !fired; ++s)
+    {
+        if (det.processSweep(868e6, 40625.0, frame(32, -90.0f, 10, -60.0f), t, out))
+            fired = true;
+        t += 0.5;
+        if (!fired && det.processSweep(433e6, 40625.0, frame(32, -90.0f), t, out))
+            fired = true;
+        t += 0.5;
+    }
+
+    ASSERT_TRUE(fired);
+    ASSERT_NEAR(out.freq_hz, 868e6 + 10.5 * 40625.0, 1.0);
+    return true;
+}
+
+
+/// MP-0459: a below-threshold frame inside the *same* band still resets
+/// that band's debounce — the per-band state must not make debounce
+/// meaningless for a disappearing emitter.
+static bool test_same_band_gap_still_resets ()
+{
+    std::cout << "Testing: emitter gap inside its own band still resets debounce..." << std::endl;
+
+    CSDRSignalDetector det;
+    det.configure(-70.0, 3);
+    SDR_Detection out;
+
+    ASSERT_FALSE(det.processSweep(868e6, 40625.0, frame(32, -90.0f, 10, -60.0f), 0.0, out));
+    ASSERT_FALSE(det.processSweep(868e6, 40625.0, frame(32, -90.0f, 10, -60.0f), 0.5, out));
+    // emitter drops out inside band A -> band A debounce resets
+    ASSERT_FALSE(det.processSweep(868e6, 40625.0, frame(32, -90.0f), 1.0, out));
+    // needs a full 3 consecutive hits again
+    ASSERT_FALSE(det.processSweep(868e6, 40625.0, frame(32, -90.0f, 10, -60.0f), 1.5, out));
+    ASSERT_FALSE(det.processSweep(868e6, 40625.0, frame(32, -90.0f, 10, -60.0f), 2.0, out));
+    ASSERT_TRUE(det.processSweep(868e6, 40625.0, frame(32, -90.0f, 10, -60.0f), 2.5, out));
+    return true;
+}
+
+
 int main ()
 {
+    if (!test_multiband_scan_single_band_emitter_fires()) return 1;
+    if (!test_same_band_gap_still_resets()) return 1;
     if (!test_noise_only_no_event())            return 1;
     if (!test_stable_peak_fires_after_debounce()) return 1;
     if (!test_rising_peak_refires())            return 1;
