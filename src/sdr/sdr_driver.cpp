@@ -274,8 +274,31 @@ bool CSDRDriver::openSDR()
     }
     else
     {
-        std::string connection = m_sdr_driver + ",index=" + std::to_string(m_sdr_index);
+        // SoapySDR kwargs need "driver=<name>" to select a driver; a bare
+        // driver word does not match and make() silently falls back to the
+        // first/default device (e.g. SoapyAudio "Dummy Output" on a headless
+        // host), which reports "SDR is Active" over non-RF samples.
+        std::string connection = "driver=" + m_sdr_driver;
         m_sdr = SoapySDR::Device::make(connection);
+
+        if (m_sdr != NULL)
+        {
+            // make() can still return a different device (arg fallback);
+            // verify the opened driver matches the requested one.
+            std::string made_driver = m_sdr->getDriverKey();
+            std::string made_lower = made_driver;
+            std::string want_lower = m_sdr_driver;
+            for (auto &ch : made_lower) ch = std::tolower(static_cast<unsigned char>(ch));
+            for (auto &ch : want_lower) ch = std::tolower(static_cast<unsigned char>(ch));
+            if (made_lower != want_lower)
+            {
+                std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "SDR device mismatch: requested "
+                          << _TEXT_BOLD_HIGHTLITED_ << m_sdr_driver << _ERROR_CONSOLE_BOLD_TEXT_
+                          << " but opened " << made_driver << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                SoapySDR::Device::unmake(m_sdr);
+                m_sdr = NULL;
+            }
+        }
 
         if (m_sdr == NULL)
         {
@@ -389,7 +412,8 @@ void CSDRDriver::startStreamingOnce()
         std::cout << " ============= rec:" << rec << std::endl;
 #endif
 
-        while (rec > 0)
+        int read_errors = 0;
+        while ((rec > 0) && !m_exit)
         {
             flags = 0;
             
@@ -419,17 +443,36 @@ void CSDRDriver::startStreamingOnce()
                 ret = m_sdr->readStream(m_rxStream, buffs, numElems, flags, timeNs, 100000L);
             }
 
-            if (ret < 0)
+            if (ret <= 0)
             {
-                // If there's an error, skip this attempt
+                // error or empty read: retry a few times, then give up so a
+                // dead device cannot spin this loop at 100% CPU and sdr.stop
+                // (m_exit) can always break it.
+                if (++read_errors > 20)
+                {
+                    std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "ERROR: " << _TEXT_BOLD_HIGHTLITED_
+                              << "SDR stream read failed " << read_errors << " times in a row - aborting frame"
+                              << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    setStatus(ENUM_STATE::CONNECTED);
+                    return;
+                }
                 continue;
             }
+            read_errors = 0;
 
             // advance pointer to next location in buffer
             out += 2 * (long long)ret;
 
             // update remaining number of samples to read.
             rec -= ret;
+        }
+
+        if (m_exit && (rec > 0))
+        {
+            // sdr.stop / pauseStreaming landed mid-frame: drop the partial
+            // buffer instead of running FFT on stale data.
+            setStatus(ENUM_STATE::CONNECTED);
+            return;
         }
 
         // Execute FFT on the received samples
