@@ -34,6 +34,10 @@ bool CSDRSignalDetector::processSweep (const double freq_min_hz,
 {
     if (bins_dbm.empty() || (freq_step_hz <= 0.0))
     {
+        // DE-0181: an empty (or step-less) frame carries no band
+        // identity - it is a read hiccup, not evidence that a band went
+        // quiet. Only a real frame with a below-threshold peak resets
+        // its own band's debounce, so no band state is touched here.
         return false;
     }
 

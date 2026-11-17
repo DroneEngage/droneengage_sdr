@@ -36,6 +36,30 @@ static std::vector<float> frame (const size_t nbins, const float noise_dbm,
 }
 
 
+
+/// DE-0181: an empty sweep frame is a read hiccup - it carries no band
+/// identity and must not clear any band's debounce state. A real
+/// below-threshold frame of the same band still resets it (covered by
+/// test_peak_disappears_resets_debounce).
+static bool test_empty_frame_keeps_debounce ()
+{
+    std::cout << "Testing: empty frame does not clear debounce..." << std::endl;
+    CSDRSignalDetector det;
+    det.configure(-70.0, 3);
+    SDR_Detection out;
+    // two of the three required sweeps see the peak
+    ASSERT_FALSE(det.processSweep(100e6, 40625.0, frame(32, -90.0f, 10, -60.0f), 0.0, out));
+    ASSERT_FALSE(det.processSweep(100e6, 40625.0, frame(32, -90.0f, 10, -60.0f), 0.5, out));
+    // the hiccup: an empty frame, then a step-less frame
+    ASSERT_FALSE(det.processSweep(100e6, 40625.0, {}, 1.0, out));
+    ASSERT_FALSE(det.processSweep(100e6, 0.0, frame(32, -90.0f, 10, -60.0f), 1.5, out));
+    // the next real frame completes debounce - the earlier two still count
+    ASSERT_TRUE(det.processSweep(100e6, 40625.0, frame(32, -90.0f, 10, -60.0f), 2.0, out));
+    std::cout << "passed" << std::endl;
+    return true;
+}
+
+
 static bool test_noise_only_no_event ()
 {
     std::cout << "Testing: noise-only spectrum produces no event..." << std::endl;
@@ -249,6 +273,7 @@ static bool test_same_band_gap_still_resets ()
 int main ()
 {
     if (!test_multiband_scan_single_band_emitter_fires()) return 1;
+    if (!test_empty_frame_keeps_debounce())    return 1;
     if (!test_same_band_gap_still_resets()) return 1;
     if (!test_noise_only_no_event())            return 1;
     if (!test_stable_peak_fires_after_debounce()) return 1;
