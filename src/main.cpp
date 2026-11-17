@@ -10,6 +10,7 @@
 #include "./de_common/helpers/shutdown_signal.hpp"
 #include "./de_common/helpers/util_rpi.hpp"
 #include "./de_common/helpers/getopt_cpp.hpp"
+#include "./de_common/helpers/de_sim_gate.hpp"
 #include "./de_common/de_databus/messages.hpp"
 #include "./de_common/de_databus/configFile.hpp"
 #include "./de_common/de_databus/localConfigFile.hpp"
@@ -267,7 +268,11 @@ void init (int argc, char *argv[])
     cConfigFile.initConfigFile (configName.c_str());
     cLocalConfigFile.InitConfigFile (localConfigName.c_str());
 
-    
+    // GL-0137: stop here when the build mode and the sim block disagree -
+    // a production de_sdr must not run with sim.enabled true, and a sim
+    // de_sdr must not run without it.
+    de::sim::verifyStartup(cConfigFile.GetConfigJSON());
+
     ModuleKey = cLocalConfigFile.getStringField("module_key");
     if (ModuleKey=="")
     {
@@ -315,11 +320,24 @@ void uninit ()
 
 
 
-int main (int argc, char *argv[])
+int moduleMain (int argc, char *argv[])
 {
     init (argc, argv);
 
     de::shutdown::waitForRequest();
 
     uninit();
+
+    return 0;
 }
+
+
+#if !DE_SIM_BUILD
+// The production entry point exists in a production build only. In a sim
+// build this file still provides moduleMain(); main_sim.cpp holds main().
+DE_EXPECT_SIM(false);
+int main (int argc, char *argv[])
+{
+    return moduleMain(argc, argv);
+}
+#endif

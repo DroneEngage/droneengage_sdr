@@ -33,7 +33,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 1)
-set(BUGFIX_VERSION 14)
+set(BUGFIX_VERSION 15)
 
 
 # de_common sync check: the vendored submodule must contain the commit
@@ -180,7 +180,15 @@ SET(EXECUTABLE_OUTPUT_PATH ${OUTPUT_DIRECTORY})
 
 #add_subdirectory(src)
 
+option(DE_SIM_BUILD "Also build de_sdr_sim, the sim-mode sdr module" OFF)
+
 file(GLOB folder_src "./src/*.cpp")
+# main_sim.cpp is the sim-only entry point; the production file list must
+# not see it (its DE_EXPECT_SIM(true) marks the boundary if it is).
+# The glob may store the path in a form list(REMOVE_ITEM) does not match
+# literally, so filter on the file name suffix.
+list(FILTER folder_src EXCLUDE REGEX "main_sim\\.cpp$")
+file(GLOB folder_de_sim "./src/de_common/de_sim/*.cpp")
 file(GLOB folder_common "./src/de_common/de_databus/*.cpp")
 file(GLOB folder_common1 "./src/de_common/helpers/*.cpp")
 file(GLOB folder_sdr "./src/sdr/*.cpp")
@@ -213,6 +221,36 @@ target_compile_options(OUTPUT_BINARY
         -Wall
         -Wno-return-type-c-linkage
 )
+
+
+# The sim build (GL-0137): same sources plus the sim entry point and the
+# de_common sim layer, with DE_SIM_BUILD=1 scoped to this target only.
+if(DE_SIM_BUILD)
+
+add_executable( OUTPUT_BINARY_SIM ${files} ${folder_de_sim} "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp")
+
+target_link_libraries(OUTPUT_BINARY_SIM
+    SoapySDR
+    liquid
+    fftw3f
+)
+
+set_target_properties( OUTPUT_BINARY_SIM
+                PROPERTIES
+                    OUTPUT_NAME "de_sdr_sim"
+                )
+
+target_link_libraries(OUTPUT_BINARY_SIM  Threads::Threads)
+
+target_compile_definitions(OUTPUT_BINARY_SIM PRIVATE DE_SIM_BUILD=1)
+
+target_compile_options(OUTPUT_BINARY_SIM
+    PRIVATE
+        -Wall
+        -Wno-return-type-c-linkage
+)
+
+endif()
 
 configure_file(de_sdr.config.module.json ${OUTPUT_DIRECTORY}/de_sdr.config.module.json COPYONLY)
 
