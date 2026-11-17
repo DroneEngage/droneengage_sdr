@@ -10,7 +10,9 @@
 #include "sdr_main.hpp"
 #include "sdr_facade.hpp"
 #include "sdr_driver.hpp"
+#ifdef DE_SIM_BUILD
 #include "sdr_virtual.hpp"
+#endif
 #include "sdr_radius.hpp"
 
 
@@ -203,6 +205,7 @@ void de::sdr::CSDRMain::initSignalDetectParameters()
  * CSDRVirtualDevice. Must run before setSDRDriverByName(), which calls
  * listDevices().
  */
+#ifdef DE_SIM_BUILD
 void de::sdr::CSDRMain::initVirtualSDRParameters()
 {
     const Json_de& jsonConfig = de::CConfigFile::getInstance().GetConfigJSON();
@@ -229,6 +232,7 @@ void de::sdr::CSDRMain::initVirtualSDRParameters()
               << (virtual_sdr_enabled ? "enabled" : "disabled")
               << _NORMAL_CONSOLE_TEXT_ << std::endl;
 }
+#endif
 
 
 bool de::sdr::CSDRMain::init()
@@ -236,7 +240,17 @@ bool de::sdr::CSDRMain::init()
 
     initSDRParameters();
     initSignalDetectParameters();
+#ifdef DE_SIM_BUILD
     initVirtualSDRParameters();
+#else
+    if (m_driver == "virtualSDR")
+    {
+        std::cout << _ERROR_CONSOLE_BOLD_TEXT_
+                  << "FATAL: \"virtualSDR\" is a simulation-only device - run de_sdr_sim to use it."
+                  << _NORMAL_CONSOLE_TEXT_ << std::endl;
+        std::exit(1);
+    }
+#endif
 
 
     CSDRDriver::getInstance().setSDRDriverByName(m_driver);

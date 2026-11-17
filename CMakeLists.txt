@@ -33,7 +33,7 @@ set(VERSION_FILE "${CMAKE_SOURCE_DIR}/.version")
 # Manually set major, minor, and bugfix versions (you can change these)
 set(MAJOR_VERSION 1)
 set(MINOR_VERSION 1)
-set(BUGFIX_VERSION 16)
+set(BUGFIX_VERSION 17)
 
 
 # de_common sync check: the vendored submodule must contain the commit
@@ -192,6 +192,9 @@ file(GLOB folder_de_sim "./src/de_common/de_sim/*.cpp")
 file(GLOB folder_common "./src/de_common/de_databus/*.cpp")
 file(GLOB folder_common1 "./src/de_common/helpers/*.cpp")
 file(GLOB folder_sdr "./src/sdr/*.cpp")
+# sdr_virtual.cpp is sim-only (GL-0138): the production binary must carry
+# no CSDRVirtualDevice symbol. Same glob-form caveat as main_sim.cpp.
+list(FILTER folder_sdr EXCLUDE REGEX "sdr_virtual\.cpp$")
 
 
 
@@ -227,7 +230,7 @@ target_compile_options(OUTPUT_BINARY
 # de_common sim layer, with DE_SIM_BUILD=1 scoped to this target only.
 if(DE_SIM_BUILD)
 
-add_executable( OUTPUT_BINARY_SIM ${files} ${folder_de_sim} "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp")
+add_executable( OUTPUT_BINARY_SIM ${files} ${folder_de_sim} "${CMAKE_CURRENT_SOURCE_DIR}/src/main_sim.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/sdr/sdr_virtual.cpp")
 
 target_link_libraries(OUTPUT_BINARY_SIM
     SoapySDR

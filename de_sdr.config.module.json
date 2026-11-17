@@ -13,7 +13,7 @@
   // Using serial interface: static port 
   "sdr_config":
   {
-    "driver"  : "virtualSDR", // simulated device; set to a real SoapySDR driver e.g. "RTLSDRBlog", //soapyMiri",
+    "driver"  : "rtlsdr", // SoapySDR driver name; for the simulated device use de_sdr_sim with "virtualSDR", //soapyMiri",
     "location": {
         "lng": 1491659260,
         "lat": -353538460,
@@ -53,7 +53,7 @@
   // fallback_distance_m) - so sdr.signal radius_m shrinks on approach.
   "virtual_sdr":
   {
-    "enabled": true,
+    "enabled": false,
     "realtime": true,            // pace sample production at sample_rate like a real device
     "noise_floor_dbm": -95,
     "seed": 7,                   // deterministic output
