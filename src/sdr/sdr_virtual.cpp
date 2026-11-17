@@ -11,8 +11,43 @@ using namespace de::sdr;
 #define VIRTUAL_SDR_DEFAULT_SEED    7
 
 
+/// one emitter entry of the config/feed JSON -> SDR_VirtualEmitter.
+/// false when freq_hz is missing or not numeric (the entry is skipped).
+static bool parseEmitter (const Json_de& emitter_config, SDR_VirtualEmitter& emitter)
+{
+    if (!validateField(emitter_config, "freq_hz", Json_de::value_t::number_float)
+        && !validateField(emitter_config, "freq_hz", Json_de::value_t::number_integer)
+        && !validateField(emitter_config, "freq_hz", Json_de::value_t::number_unsigned))
+    {
+        std::cout << "virtual_sdr: emitter without valid freq_hz skipped." << std::endl;
+        return false;
+    }
+
+    emitter.freq_hz = emitter_config["freq_hz"].get<double>();
+
+    if (emitter_config.contains("pos") && emitter_config["pos"].is_object()
+        && validateField(emitter_config["pos"], "lat", Json_de::value_t::number_integer)
+        && validateField(emitter_config["pos"], "lng", Json_de::value_t::number_integer))
+    {
+        emitter.positioned  = true;
+        emitter.pos_lat_e7  = emitter_config["pos"]["lat"].get<int32_t>();
+        emitter.pos_lng_e7  = emitter_config["pos"]["lng"].get<int32_t>();
+        emitter.ref_dbm_1m  = emitter_config.value("ref_dbm_1m", -30.0);
+        emitter.path_loss_n = emitter_config.value("path_loss_n", 2.7);
+    }
+
+    emitter.power_dbm      = emitter_config.value("power_dbm", -60.0);
+    emitter.bw_hz          = emitter_config.value("bw_hz", 12500.0);
+    emitter.drift_hz_per_s = emitter_config.value("drift_hz_per_s", 0.0);
+    emitter.tid            = emitter_config.value("tid", std::string());
+
+    return true;
+}
+
+
 void CSDRVirtualDevice::configure (const Json_de& virtual_sdr_config)
 {
+    std::lock_guard<std::mutex> lock(m_lock);
     if (virtual_sdr_config.is_null() || !virtual_sdr_config.is_object())
     {
         // no config block: device still works as a pure noise source
@@ -51,33 +86,11 @@ void CSDRVirtualDevice::configure (const Json_de& virtual_sdr_config)
 
     for (const Json_de& emitter_config : virtual_sdr_config["emitters"])
     {
-        if (!validateField(emitter_config, "freq_hz", Json_de::value_t::number_float)
-            && !validateField(emitter_config, "freq_hz", Json_de::value_t::number_integer)
-            && !validateField(emitter_config, "freq_hz", Json_de::value_t::number_unsigned))
-        {
-            std::cout << "virtual_sdr: emitter without valid freq_hz skipped." << std::endl;
-            continue;
-        }
-
         SDR_VirtualEmitter emitter;
-        emitter.freq_hz = emitter_config["freq_hz"].get<double>();
-
-        if (emitter_config.contains("pos") && emitter_config["pos"].is_object()
-            && validateField(emitter_config["pos"], "lat", Json_de::value_t::number_integer)
-            && validateField(emitter_config["pos"], "lng", Json_de::value_t::number_integer))
+        if (parseEmitter(emitter_config, emitter))
         {
-            emitter.positioned  = true;
-            emitter.pos_lat_e7  = emitter_config["pos"]["lat"].get<int32_t>();
-            emitter.pos_lng_e7  = emitter_config["pos"]["lng"].get<int32_t>();
-            emitter.ref_dbm_1m  = emitter_config.value("ref_dbm_1m", -30.0);
-            emitter.path_loss_n = emitter_config.value("path_loss_n", 2.7);
+            m_emitters.push_back(emitter);
         }
-
-        emitter.power_dbm      = emitter_config.value("power_dbm", -60.0);
-        emitter.bw_hz          = emitter_config.value("bw_hz", 12500.0);
-        emitter.drift_hz_per_s = emitter_config.value("drift_hz_per_s", 0.0);
-
-        m_emitters.push_back(emitter);
     }
 
     std::cout << "virtual_sdr: " << m_emitters.size() << " emitter(s) configured." << std::endl;
@@ -86,6 +99,7 @@ void CSDRVirtualDevice::configure (const Json_de& virtual_sdr_config)
 
 void CSDRVirtualDevice::setUnitPosition (const bool valid, const double lat_deg, const double lng_deg)
 {
+    std::lock_guard<std::mutex> lock(m_lock);
     m_unit_position_valid = valid;
     m_unit_lat_deg        = lat_deg;
     m_unit_lng_deg        = lng_deg;
@@ -94,12 +108,14 @@ void CSDRVirtualDevice::setUnitPosition (const bool valid, const double lat_deg,
 
 void CSDRVirtualDevice::setGain (const double gain_db)
 {
+    std::lock_guard<std::mutex> lock(m_lock);
     m_gain_db = gain_db;
 }
 
 
 void CSDRVirtualDevice::setSampleParams (const double frequency_center_hz, const double sample_rate, const size_t fft_size)
 {
+    std::lock_guard<std::mutex> lock(m_lock);
     m_frequency_center_hz = frequency_center_hz;
     m_sample_rate         = sample_rate;
     m_fft_size            = fft_size;
@@ -113,28 +129,85 @@ void CSDRVirtualDevice::setSampleParams (const double frequency_center_hz, const
 
     for (SDR_VirtualEmitter& emitter : m_emitters)
     {
-        emitter.freq_current_hz  = emitter.freq_hz;
-        // The driver maps the unshifted FFT output linearly onto
-        // [fc - s/2, fc + s/2] (6516 fcm/fcst): FFT bin i displays at
-        // fmin + i*step. So the peak lands on freq_hz when the FFT-domain
-        // offset is (freq_hz - fmin) wrapped into (-s/2, s/2], NOT the
-        // physical offset freq_hz - fc.
-        emitter.f_off_current_hz = emitter.freq_hz - m_frequency_center_hz
-                                 + 0.5 * m_sample_rate;
-        while (emitter.f_off_current_hz >= 0.5 * m_sample_rate)
-        {
-            emitter.f_off_current_hz -= m_sample_rate;
-        }
-        while (emitter.f_off_current_hz < -0.5 * m_sample_rate)
-        {
-            emitter.f_off_current_hz += m_sample_rate;
-        }
+        initEmitterState(emitter);
+    }
+}
+
+
+void CSDRVirtualDevice::initEmitterState (SDR_VirtualEmitter& emitter) const
+{
+    emitter.freq_current_hz  = emitter.freq_hz;
+    // The driver maps the unshifted FFT output linearly onto
+    // [fc - s/2, fc + s/2] (6516 fcm/fcst): FFT bin i displays at
+    // fmin + i*step. So the peak lands on freq_hz when the FFT-domain
+    // offset is (freq_hz - fmin) wrapped into (-s/2, s/2], NOT the
+    // physical offset freq_hz - fc.
+    // a feed message can arrive before the first setSampleParams:
+    // m_sample_rate is 0 then, and the wrap loop below would spin
+    // forever while m_lock is held (GL-0139)
+    if (m_sample_rate <= 0.0)
+    {
+        emitter.f_off_current_hz = 0.0;
         emitter.carrier_phase    = 0.0;
         emitter.noise_phase      = 0.0;
-        // random-walk phase noise -> Lorentzian spread; FWHM ~ bw_hz
-        emitter.noise_std = std::sqrt(2.0 * M_PI * std::max(0.0, emitter.bw_hz) / m_sample_rate);
-        if (emitter.noise_std > 1.0) emitter.noise_std = 1.0;
+        emitter.noise_std        = 0.0;
+        return;
     }
+
+    emitter.f_off_current_hz = emitter.freq_hz - m_frequency_center_hz
+                             + 0.5 * m_sample_rate;
+    while (emitter.f_off_current_hz >= 0.5 * m_sample_rate)
+    {
+        emitter.f_off_current_hz -= m_sample_rate;
+    }
+    while (emitter.f_off_current_hz < -0.5 * m_sample_rate)
+    {
+        emitter.f_off_current_hz += m_sample_rate;
+    }
+    emitter.carrier_phase    = 0.0;
+    emitter.noise_phase      = 0.0;
+    // random-walk phase noise -> Lorentzian spread; FWHM ~ bw_hz
+    emitter.noise_std = std::sqrt(2.0 * M_PI * std::max(0.0, emitter.bw_hz) / m_sample_rate);
+    if (emitter.noise_std > 1.0) emitter.noise_std = 1.0;
+}
+
+
+void CSDRVirtualDevice::setEmitters (const Json_de& emitters)
+{
+    std::lock_guard<std::mutex> lock(m_lock);
+
+    // a feed message carries {emitters:[...]}; a bare array also works
+    const Json_de& list = (emitters.is_object() && emitters.contains("emitters"))
+                        ? emitters["emitters"] : emitters;
+    if (!list.is_array()) return;
+
+    std::vector<SDR_VirtualEmitter> next;
+    for (const Json_de& emitter_config : list)
+    {
+        SDR_VirtualEmitter emitter;
+        if (parseEmitter(emitter_config, emitter))
+        {
+            initEmitterState(emitter);
+            next.push_back(emitter);
+        }
+    }
+    m_emitters.swap(next);
+}
+
+
+std::string CSDRVirtualDevice::emitterTidAt (const double freq_hz, const double tol_hz) const
+{
+    std::lock_guard<std::mutex> lock(m_lock);
+
+    for (const SDR_VirtualEmitter& emitter : m_emitters)
+    {
+        if (emitter.tid.empty()) continue;
+        if (std::fabs(emitter.freq_hz - freq_hz) <= 0.5 * emitter.bw_hz + tol_hz)
+        {
+            return emitter.tid;
+        }
+    }
+    return "clutter";
 }
 
 
@@ -154,6 +227,7 @@ double CSDRVirtualDevice::effectivePowerDbm (const SDR_VirtualEmitter& emitter) 
 
 size_t CSDRVirtualDevice::readSamples (float* out_interleaved, const size_t num_elems)
 {
+    std::lock_guard<std::mutex> lock(m_lock);
     if ((out_interleaved == nullptr) || (m_sample_rate <= 0.0) || (m_fft_size == 0))
     {
         return 0;

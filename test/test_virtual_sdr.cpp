@@ -6,8 +6,15 @@
 // or run `make run_virtual` in this directory.
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <thread>
+
+#include "sdr/sdr_sim.hpp"
+#include "de_common/de_sim/de_truth_writer.hpp"
+
 #include <iostream>
 #include <vector>
 
@@ -295,6 +302,188 @@ static bool test_deterministic_seed ()
 }
 
 
+
+static const Json_de FEED_EMITTERS = Json_de{
+    {"emitters", Json_de::array({
+        {{"freq_hz", 100150000.0}, {"power_dbm", -60.0},
+         {"bw_hz", 8000}, {"tid", "mast_1"}}
+    })}
+};
+
+
+// GL-0139: an "emitters" feed message moves the peak; an empty list
+// clears the spectrum back to noise
+static bool test_set_emitters_feed_update ()
+{
+    std::cout << "Testing: emitters feed message updates the spectrum..." << std::endl;
+
+    CSDRVirtualDevice& device = CSDRVirtualDevice::getInstance();
+    device.configure(scene_config(Json_de::array()));   // no emitters
+    device.setGain(50.0);
+    device.setSampleParams(FC_HZ, SAMPLE_RATE, FFT_SIZE);
+
+    std::vector<float> buff_in(2 * FFT_SIZE), buff_out(2 * FFT_SIZE);
+    fftwf_plan plan = fftwf_plan_dft_1d(FFT_SIZE,
+        (fftwf_complex*)buff_in.data(), (fftwf_complex*)buff_out.data(),
+        FFTW_FORWARD, FFTW_ESTIMATE);
+
+    const double freq_min = FC_HZ - 0.5 * SAMPLE_RATE;
+    const float  freq_step = static_cast<float>(SAMPLE_RATE) / BARS;
+
+    // 1) noise-only baseline
+    std::vector<float> bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
+    const float noise_peak = *std::max_element(bars.begin(), bars.end());
+    ASSERT_TRUE(noise_peak < -70.0);
+
+    // 2) feed message lands the emitter at its freq
+    device.setEmitters(FEED_EMITTERS);
+    bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
+    const auto peak_it = std::max_element(bars.begin(), bars.end());
+    const double peak_freq = freq_min
+        + (static_cast<size_t>(peak_it - bars.begin()) + 0.5) * freq_step;
+    std::cout << "  after feed: peak " << peak_freq << " Hz, " << *peak_it << " dBm" << std::endl;
+    ASSERT_NEAR(peak_freq, 100150000.0, freq_step);
+    ASSERT_NEAR(*peak_it, -60.0, 5.0);
+    // detected peaks are bar centers: the tid check takes half a bar
+    // step of tolerance, exactly like onScanSpectrum passes it
+    ASSERT_TRUE(device.emitterTidAt(peak_freq, 0.5 * freq_step) == "mast_1");
+    ASSERT_TRUE(device.emitterTidAt(101000000.0, 0.5 * freq_step) == "clutter");
+
+    // 3) an empty list clears the spectrum (device keeps the last list
+    //    between messages, so clearing must be explicit)
+    device.setEmitters(Json_de{{"emitters", Json_de::array()}});
+    bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
+    const float cleared_peak = *std::max_element(bars.begin(), bars.end());
+    std::cout << "  after clear: peak " << cleared_peak << " dBm" << std::endl;
+    ASSERT_TRUE(cleared_peak < -70.0);
+
+    fftwf_destroy_plan(plan);
+    return true;
+}
+
+
+// GL-0139: emitter updates from a second thread while the read thread
+// sweeps - no crash, no torn list (TSan run proves the lock)
+static bool test_set_emitters_concurrent ()
+{
+    std::cout << "Testing: concurrent setEmitters during reads..." << std::endl;
+
+    CSDRVirtualDevice& device = CSDRVirtualDevice::getInstance();
+    device.configure(scene_config(Json_de::array()));
+    device.setGain(50.0);
+    device.setSampleParams(FC_HZ, SAMPLE_RATE, FFT_SIZE);
+
+    std::atomic<bool> stop{false};
+    std::thread writer([&]()
+    {
+        const Json_de alt = Json_de{{"emitters", Json_de::array({
+            {{"freq_hz", 99500000.0}, {"power_dbm", -55.0}, {"bw_hz", 8000}}
+        })}};
+        while (!stop.load())
+        {
+            device.setEmitters(FEED_EMITTERS);
+            device.setEmitters(alt);
+            device.setEmitters(Json_de{{"emitters", Json_de::array()}});
+        }
+    });
+
+    std::vector<float> buff_in(2 * 65536);
+    for (int i = 0; i < 200; ++i)
+    {
+        device.readSamples(buff_in.data(), 65536);
+    }
+    stop.store(true);
+    writer.join();
+
+    return true;
+}
+
+
+// GL-0139: same seed + same feed -> identical samples (the detector
+// result is a pure function of the samples)
+static bool test_same_seed_same_feed_identical ()
+{
+    std::cout << "Testing: same seed + same feed -> identical samples..." << std::endl;
+
+    CSDRVirtualDevice& device = CSDRVirtualDevice::getInstance();
+    device.setGain(50.0);
+
+    std::vector<float> a(2 * 65536), b(2 * 65536);
+
+    device.configure(scene_config(Json_de::array()));
+    device.setSampleParams(FC_HZ, SAMPLE_RATE, FFT_SIZE);
+    device.setEmitters(FEED_EMITTERS);
+    device.readSamples(a.data(), 65536);
+
+    device.configure(scene_config(Json_de::array()));
+    device.setSampleParams(FC_HZ, SAMPLE_RATE, FFT_SIZE);
+    device.setEmitters(FEED_EMITTERS);
+    device.readSamples(b.data(), 65536);
+
+    ASSERT_TRUE(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+
+    // and a different emitter list gives a different stream (the feed
+    // actually drove the output, not a stale list)
+    device.configure(scene_config(Json_de::array()));
+    device.setSampleParams(FC_HZ, SAMPLE_RATE, FFT_SIZE);
+    device.readSamples(b.data(), 65536);
+    ASSERT_TRUE(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) != 0);
+
+    return true;
+}
+
+
+// GL-0139: one truth row per sdr.signal, in the SENSORS.md shape
+static bool test_truth_row_per_signal ()
+{
+    std::cout << "Testing: sdr.signal writes one SENSORS.md truth row..." << std::endl;
+
+    CSDRVirtualDevice& device = CSDRVirtualDevice::getInstance();
+    device.configure(scene_config(Json_de::array()));
+    device.setSampleParams(FC_HZ, SAMPLE_RATE, FFT_SIZE);
+    device.setEmitters(FEED_EMITTERS);
+
+    const std::string path = "/tmp/gl0139_truth_test.jsonl";
+    std::remove(path.c_str());
+    de::sim::truthWriter().init(path, "unit1");
+
+    // the payload shape onScanSpectrum fires on the bus
+    const Json_de payload = {
+        {"freq", 100150000.0}, {"rssi_dbm", -58.5},
+        {"pos", Json_de::array({24.7136, 46.6753})},
+        {"radius_m", 42.0}, {"snr_db", 36.5}
+    };
+    CSDRSim::getInstance().onSignal(payload, static_cast<float>(SAMPLE_RATE) / BARS);
+    de::sim::truthWriter().uninit();
+
+    std::ifstream f(path);
+    std::string line;
+    std::getline(f, line);
+    ASSERT_TRUE(!line.empty());
+    // exactly one row
+    std::string extra;
+    ASSERT_TRUE(!std::getline(f, extra));
+    f.close();
+    std::remove(path.c_str());
+
+    const Json_de row = Json_de::parse(line);
+    // SENSORS.md detection schema
+    ASSERT_TRUE(row.value("type", "") == "detection");
+    ASSERT_TRUE(row.value("src", "") == "sdr");
+    ASSERT_TRUE(row.value("unit", "") == "unit1");
+    ASSERT_TRUE(row.value("tid", "") == "mast_1");      // band owner, not "clutter"
+    ASSERT_NEAR(row.value("lat", 0.0), 24.7136, 1e-6);
+    ASSERT_NEAR(row.value("lng", 0.0), 46.6753, 1e-6);
+    ASSERT_TRUE(row.value("sent", false) == true);
+    ASSERT_TRUE(row.contains("t_ms") && row["t_ms"].is_number());
+    // the sdr extras
+    ASSERT_TRUE(row.value("cls", "") == "rf");
+    ASSERT_NEAR(row.value("freq", 0.0), 100150000.0, 1.0);
+    ASSERT_NEAR(row.value("rssi_dbm", 0.0), -58.5, 0.01);
+
+    return true;
+}
+
 int main ()
 {
     if (!test_peak_lands_at_configured_level())      return 1;
@@ -302,6 +491,10 @@ int main ()
     if (!test_out_of_band_emitter_not_seen())        return 1;
     if (!test_positioned_emitter_rssi_vs_distance()) return 1;
     if (!test_deterministic_seed())                  return 1;
+    if (!test_set_emitters_feed_update())          return 1;
+    if (!test_set_emitters_concurrent())           return 1;
+    if (!test_same_seed_same_feed_identical())     return 1;
+    if (!test_truth_row_per_signal())              return 1;
 
     std::cout << "ALL TESTS PASSED" << std::endl;
     return 0;

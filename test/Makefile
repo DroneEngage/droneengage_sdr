@@ -11,8 +11,8 @@ test_sdr_detector: test_sdr_detector.cpp ../src/sdr/sdr_detector.cpp ../src/sdr/
 
 # virtualSDR simulation test - needs fftw3f (the virtual device output is
 # verified through the real FFT + bar pipeline, no SoapySDR needed)
-test_virtual_sdr: test_virtual_sdr.cpp ../src/sdr/sdr_virtual.cpp ../src/sdr/sdr_virtual.hpp ../src/sdr/sdr_detector.cpp
-	$(CXX) $(CXXFLAGS) test_virtual_sdr.cpp ../src/sdr/sdr_virtual.cpp ../src/sdr/sdr_detector.cpp ../src/de_common/helpers/helpers.cpp -lfftw3f -o test_virtual_sdr
+test_virtual_sdr: test_virtual_sdr.cpp ../src/sdr/sdr_virtual.cpp ../src/sdr/sdr_virtual.hpp ../src/sdr/sdr_detector.cpp ../src/sdr/sdr_sim.cpp ../src/sdr/sdr_sim.hpp ../src/de_common/de_sim/de_sim_context.cpp ../src/de_common/de_sim/de_sim_feed.cpp ../src/de_common/de_sim/de_truth_writer.cpp
+	$(CXX) $(CXXFLAGS) -pthread test_virtual_sdr.cpp ../src/sdr/sdr_virtual.cpp ../src/sdr/sdr_detector.cpp ../src/sdr/sdr_sim.cpp ../src/de_common/de_sim/de_sim_context.cpp ../src/de_common/de_sim/de_sim_feed.cpp ../src/de_common/de_sim/de_truth_writer.cpp ../src/de_common/helpers/helpers.cpp -lfftw3f -o test_virtual_sdr
 
 run: test_sdr_detector
 	./test_sdr_detector

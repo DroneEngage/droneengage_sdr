@@ -3,6 +3,8 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <mutex>
+#include <string>
 #include <random>
 #include <vector>
 
@@ -37,6 +39,7 @@ namespace sdr
         double path_loss_n        = 2.7;
         double bw_hz              = 12500.0;
         double drift_hz_per_s     = 0.0;
+        std::string tid;                    ///< world entity id (truth rows), empty = unnamed
 
         // synthesis state
         double freq_current_hz    = 0.0;   // absolute frequency incl. drift
@@ -107,6 +110,18 @@ namespace sdr
             /// retune / reconfigure - called on openSDR() and every scan hop
             void setSampleParams (const double frequency_center_hz, const double sample_rate, const size_t fft_size);
 
+            /// replace the emitter list from a sim "emitters" feed
+            /// message (data is the {emitters:[...]} object or the bare
+            /// array) - safe against the read thread
+            void setEmitters (const Json_de& emitters);
+
+            /// tid of the emitter owning the peak at freq_hz, else
+            /// "clutter" (the Studio stub's truth-row rule). The
+            /// detector reports bar centers, so tol_hz must carry the
+            /// bar step - half a bw plus half a bar catches a peak a
+            /// full bar from the emitter center
+            std::string emitterTidAt (const double freq_hz, const double tol_hz = 0.0) const;
+
             /// fill out_interleaved with num_elems CF32 samples; returns samples written
             size_t readSamples (float* out_interleaved, const size_t num_elems);
 
@@ -118,6 +133,10 @@ namespace sdr
         private:
 
             double effectivePowerDbm (const SDR_VirtualEmitter& emitter) const;
+
+            /// per-emitter synthesis state at a retune or a setEmitters
+            /// swap (caller holds m_lock)
+            void initEmitterState (SDR_VirtualEmitter& emitter) const;
 
         private:
 
@@ -138,6 +157,10 @@ namespace sdr
             double m_time_s               = 0.0;
 
             std::vector<SDR_VirtualEmitter> m_emitters;
+            /// guards m_emitters and the synthesis state it carries -
+            /// the feed thread's setEmitters swaps it while the read
+            /// thread iterates it (GL-0139)
+            mutable std::mutex m_lock;
             std::mt19937 m_rng;
             std::normal_distribution<double> m_gauss{0.0, 1.0};
     };

@@ -12,6 +12,8 @@
 #include "sdr_driver.hpp"
 #ifdef DE_SIM_BUILD
 #include "sdr_virtual.hpp"
+#include "sdr_sim.hpp"
+#include "../de_common/de_sim/de_sim_context.hpp"
 #endif
 #include "sdr_radius.hpp"
 
@@ -225,6 +227,11 @@ void de::sdr::CSDRMain::initVirtualSDRParameters()
     CSDRDriver::getInstance().setVirtualSDREnabled(virtual_sdr_enabled);
     if (virtual_sdr_enabled)
     {
+        // the device noise/emitter stream is seeded from the sim
+        // context (sim.seed + "sdr"), not the json seed - two runs of
+        // one sim give identical spectra and detector results
+        virtual_sdr["seed"] =
+            static_cast<uint64_t>(de::sim::context().rng("sdr")());
         CSDRVirtualDevice::getInstance().configure(virtual_sdr);
     }
 
@@ -242,6 +249,7 @@ bool de::sdr::CSDRMain::init()
     initSignalDetectParameters();
 #ifdef DE_SIM_BUILD
     initVirtualSDRParameters();
+    CSDRSim::getInstance().init();
 #else
     if (m_driver == "virtualSDR")
     {
@@ -267,6 +275,9 @@ bool de::sdr::CSDRMain::init()
 
 bool de::sdr::CSDRMain::uninit()
 {
+#ifdef DE_SIM_BUILD
+    CSDRSim::getInstance().uninit();
+#endif
     // stop a running sdr.scan sweep and wait for it, so no late
     // sdr.signal event reaches a module that is shutting down
     CSDRDriver& cSDRDriver = CSDRDriver::getInstance();
@@ -347,6 +358,11 @@ void de::sdr::CSDRMain::onScanSpectrum (const double freq_min_hz, const float fr
     };
 
     m_sdr_facade.fireEvent(SDR_CAP_NS, SDR_CAP_EVENT_SIGNAL, payload);
+
+#ifdef DE_SIM_BUILD
+    // one truth row per signal (SENSORS.md detection schema)
+    CSDRSim::getInstance().onSignal(payload, freq_step_hz);
+#endif
 
     m_sdr_facade.publishState(SDR_CAP_NS, {
         {SDR_CAP_PEAK_DBM,  m_scan_peak_dbm},

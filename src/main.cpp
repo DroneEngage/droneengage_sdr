@@ -11,6 +11,11 @@
 #include "./de_common/helpers/util_rpi.hpp"
 #include "./de_common/helpers/getopt_cpp.hpp"
 #include "./de_common/helpers/de_sim_gate.hpp"
+// NB: de_sim_gate.hpp defines DE_SIM_BUILD=0 when unset, so use #if
+// (not #ifdef) in every file that includes it
+#if DE_SIM_BUILD
+#include "./de_common/de_sim/de_sim_context.hpp"
+#endif
 #include "./de_common/de_databus/messages.hpp"
 #include "./de_common/de_databus/configFile.hpp"
 #include "./de_common/de_databus/localConfigFile.hpp"
@@ -272,6 +277,12 @@ void init (int argc, char *argv[])
     // a production de_sdr must not run with sim.enabled true, and a sim
     // de_sdr must not run without it.
     de::sim::verifyStartup(cConfigFile.GetConfigJSON());
+
+#if DE_SIM_BUILD
+    // GL-0139: the one place that loads the "sim" block - every other
+    // component asks de::sim::context() for seed/unit/feed/truth_path
+    de::sim::context().load(cConfigFile.GetConfigJSON());
+#endif
 
     ModuleKey = cLocalConfigFile.getStringField("module_key");
     if (ModuleKey=="")
