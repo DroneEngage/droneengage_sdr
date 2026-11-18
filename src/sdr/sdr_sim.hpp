@@ -54,6 +54,10 @@ namespace sdr
 
             void onEmitters (const de::sim::FeedMessage& msg);
 
+            /// GL-0181: sim "device" feed - {open_fail, lost} fault
+            /// flags for the virtual device
+            void onDevice (const de::sim::FeedMessage& msg);
+
         private:
 
             bool m_started = false;

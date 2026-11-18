@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <atomic>
 #include <mutex>
 #include <string>
 #include <random>
@@ -115,6 +116,14 @@ namespace sdr
             /// array) - safe against the read thread
             void setEmitters (const Json_de& emitters);
 
+            /// GL-0181: sim "device" feed faults. open_fail makes the
+            /// driver's openSDR take the NULL-device failure path; lost
+            /// makes startStreamingOnce take the stream-error path.
+            /// Atomics - the feed thread writes, the driver reads.
+            void setDeviceFault (const bool open_fail, const bool lost);
+            bool openFails () const;
+            bool deviceLost () const;
+
             /// tid of the emitter owning the peak at freq_hz, else
             /// "clutter" (the Studio stub's truth-row rule). The
             /// detector reports bar centers, so tol_hz must carry the
@@ -157,6 +166,10 @@ namespace sdr
             double m_time_s               = 0.0;
 
             std::vector<SDR_VirtualEmitter> m_emitters;
+            /// GL-0181: device-fault flags from the sim "device" feed -
+            /// atomics, written by the feed thread, read by the driver
+            std::atomic<bool> m_fault_open_fail {false};
+            std::atomic<bool> m_fault_lost      {false};
             /// guards m_emitters and the synthesis state it carries -
             /// the feed thread's setEmitters swaps it while the read
             /// thread iterates it (GL-0139)

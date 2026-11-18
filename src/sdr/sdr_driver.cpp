@@ -279,6 +279,17 @@ bool CSDRDriver::openSDR()
 #ifdef DE_SIM_BUILD
     if (m_virtual_sdr_active)
     {
+        if (CSDRVirtualDevice::getInstance().openFails())
+        {
+            // GL-0181: the sim "device" feed's open_fail fault - take
+            // the same failure path as a NULL device
+            const std::string error_msg = "No SDR device found.";
+            std::cout << error_msg << std::endl;
+            cSDR_Facade.sendErrorMessage(std::string(), 0, ERROR_TYPE_ERROR_P2P, NOTIFICATION_TYPE_ERROR, error_msg);
+            setStatus(ENUM_STATE::ERROR);
+            return false;
+        }
+
         // simulation device: no SoapySDR open/stream; the shared FFT
         // buffers and plan below are allocated exactly like the real path.
         m_max_tx_unit = 131072;
@@ -451,13 +462,23 @@ void CSDRDriver::startStreamingOnce()
 #ifdef DE_SIM_BUILD
             if (m_virtual_sdr_active)
             {
-                ret = (int)CSDRVirtualDevice::getInstance().readSamples(out, numElems);
-
-                if (CSDRVirtualDevice::getInstance().isRealtime())
+                if (CSDRVirtualDevice::getInstance().deviceLost())
                 {
-                    // a real readStream blocks for num_elems/sample_rate;
-                    // pace the virtual device the same way
-                    wait_time_nsec(0, (long)((double)numElems / m_sample_rate * 1e9));
+                    // GL-0181: the sim "device" feed's lost fault reads
+                    // like a hardware stream error - the shared ret < 0
+                    // path handles it
+                    ret = -2;   // SOAPY_SDR_STREAM_ERROR
+                }
+                else
+                {
+                    ret = (int)CSDRVirtualDevice::getInstance().readSamples(out, numElems);
+
+                    if (CSDRVirtualDevice::getInstance().isRealtime())
+                    {
+                        // a real readStream blocks for num_elems/sample_rate;
+                        // pace the virtual device the same way
+                        wait_time_nsec(0, (long)((double)numElems / m_sample_rate * 1e9));
+                    }
                 }
             }
             else

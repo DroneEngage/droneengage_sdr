@@ -198,6 +198,25 @@ void CSDRVirtualDevice::setEmitters (const Json_de& emitters)
 }
 
 
+void CSDRVirtualDevice::setDeviceFault (const bool open_fail, const bool lost)
+{
+    m_fault_open_fail.store(open_fail, std::memory_order_relaxed);
+    m_fault_lost.store(lost, std::memory_order_relaxed);
+}
+
+
+bool CSDRVirtualDevice::openFails () const
+{
+    return m_fault_open_fail.load(std::memory_order_relaxed);
+}
+
+
+bool CSDRVirtualDevice::deviceLost () const
+{
+    return m_fault_lost.load(std::memory_order_relaxed);
+}
+
+
 std::string CSDRVirtualDevice::emitterTidAt (const double freq_hz, const double tol_hz) const
 {
     std::lock_guard<std::mutex> lock(m_lock);

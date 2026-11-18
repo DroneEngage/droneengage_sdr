@@ -413,6 +413,41 @@ static bool test_feed_emitter_positive_lng_positions ()
 }
 
 
+// GL-0181: the "device" feed's fault flags - set/clear round-trip and
+// a second thread flipping them while the main thread reads (the TSan
+// build proves the atomics)
+static bool test_device_fault_flags ()
+{
+    std::cout << "Testing: device fault flags set and clear..." << std::endl;
+
+    CSDRVirtualDevice& device = CSDRVirtualDevice::getInstance();
+    device.setDeviceFault(true, false);
+    ASSERT_TRUE(device.openFails() && !device.deviceLost());
+    device.setDeviceFault(false, true);
+    ASSERT_TRUE(!device.openFails() && device.deviceLost());
+
+    std::atomic<bool> stop {false};
+    std::thread writer([&device, &stop] {
+        while (!stop.load(std::memory_order_relaxed))
+        {
+            device.setDeviceFault(true, true);
+            device.setDeviceFault(false, false);
+        }
+    });
+    for (int i = 0; i < 100000; ++i)
+    {
+        (void)device.openFails();
+        (void)device.deviceLost();
+    }
+    stop.store(true, std::memory_order_relaxed);
+    writer.join();
+
+    device.setDeviceFault(false, false);
+    ASSERT_TRUE(!device.openFails() && !device.deviceLost());
+    return true;
+}
+
+
 // GL-0139: emitter updates from a second thread while the read thread
 // sweeps - no crash, no torn list (TSan run proves the lock)
 static bool test_set_emitters_concurrent ()
@@ -544,6 +579,7 @@ int main ()
     if (!test_deterministic_seed())                  return 1;
     if (!test_set_emitters_feed_update())          return 1;
     if (!test_feed_emitter_positive_lng_positions()) return 1;
+    if (!test_device_fault_flags())                return 1;
     if (!test_set_emitters_concurrent())           return 1;
     if (!test_same_seed_same_feed_identical())     return 1;
     if (!test_truth_row_per_signal())              return 1;

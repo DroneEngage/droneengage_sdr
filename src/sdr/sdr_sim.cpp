@@ -31,6 +31,11 @@ void CSDRSim::init()
                 {
                     getInstance().onEmitters(msg);
                 });
+            de::sim::DeSimFeed::getInstance().on("device",
+                [](const de::sim::FeedMessage& msg)
+                {
+                    getInstance().onDevice(msg);
+                });
         }
         else
         {
@@ -56,6 +61,15 @@ void CSDRSim::onEmitters (const de::sim::FeedMessage& msg)
     // the device's setEmitters swaps the list under its lock, so a
     // feed datagram mid-scan is safe (GL-0139)
     CSDRVirtualDevice::getInstance().setEmitters(msg.data);
+}
+
+
+void CSDRSim::onDevice (const de::sim::FeedMessage& msg)
+{
+    // {open_fail, lost} fault flags -> the virtual device; the driver
+    // reads them on its own threads, no lock needed (GL-0181)
+    CSDRVirtualDevice::getInstance().setDeviceFault(
+        msg.data.value("open_fail", false), msg.data.value("lost", false));
 }
 
 
