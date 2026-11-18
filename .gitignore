@@ -8,3 +8,4 @@ de_sdr.local
 !build.sh
 test/test_sdr_detector
 test/test_virtual_sdr
+test/test_sdr_read_guard

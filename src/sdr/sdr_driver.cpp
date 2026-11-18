@@ -5,6 +5,8 @@
 #include "sdr_facade.hpp"
 #include "sdr_driver.hpp"
 #include "sdr_main.hpp"
+#include "sdr_read_guard.hpp"
+#include <exception>
 #ifdef DE_SIM_BUILD
 #include "sdr_virtual.hpp"
 #endif
@@ -208,21 +210,25 @@ void CSDRDriver::startStreaming()
     do
     {
         startStreamingOnce();
-        if (m_exit)
+        if (m_exit || (m_status == ENUM_STATE::ERROR))
             break;
         // m_intervals is milliseconds (see SDR_ACTION field "t" / webclient
         // "Interval (ms)" UI) - convert ms -> ns (1e6 ns per ms), NOT
         // treated as whole seconds (that was a pre-existing unit bug: 1e9
         // ns/sec made a UI value of e.g. 1000 wait ~16.7 minutes instead of 1s).
         wait_time_nsec(0, m_intervals * 1000000l);
-        if (m_exit)
+        if (m_exit || (m_status == ENUM_STATE::ERROR))
             break;
     } while (m_intervals);
-    
+
     m_intervals = 0;
-    setStatus(ENUM_STATE::CONNECTED);
+    // GL-0182: a device-lost abort keeps ERROR - never overwrite it
+    // with CONNECTED; scanning still reports false via onScanStopped
+    if (m_status != ENUM_STATE::ERROR)
+        setStatus(ENUM_STATE::CONNECTED);
 
     m_streaming_active = false;
+    CSDRMain::getInstance().onScanStopped();
 }
 
 
@@ -307,7 +313,22 @@ bool CSDRDriver::openSDR()
         // first/default device (e.g. SoapyAudio "Dummy Output" on a headless
         // host), which reports "SDR is Active" over non-RF samples.
         std::string connection = "driver=" + m_sdr_driver;
-        m_sdr = SoapySDR::Device::make(connection);
+        try
+        {
+            m_sdr = SoapySDR::Device::make(connection);
+        }
+        catch (const std::exception& e)
+        {
+            // GL-0182: a thrown make() takes the same failure path as a
+            // NULL device below
+            std::cout << "SoapySDR::Device::make threw: " << e.what() << std::endl;
+            m_sdr = NULL;
+        }
+        catch (...)
+        {
+            std::cout << "SoapySDR::Device::make threw an unknown exception." << std::endl;
+            m_sdr = NULL;
+        }
 
         if (m_sdr != NULL)
         {
@@ -444,7 +465,7 @@ void CSDRDriver::startStreamingOnce()
         std::cout << " ============= rec:" << rec << std::endl;
 #endif
 
-        int read_errors = 0;
+        CSDRReadGuard read_guard;
         while ((rec > 0) && !m_exit)
         {
             flags = 0;
@@ -489,20 +510,23 @@ void CSDRDriver::startStreamingOnce()
 
             if (ret <= 0)
             {
-                // error or empty read: retry a few times, then give up so a
-                // dead device cannot spin this loop at 100% CPU and sdr.stop
-                // (m_exit) can always break it.
-                if (++read_errors > 20)
+                // GL-0182: an error or empty read paces its retry (10 ms),
+                // then the error budget declares the device lost - a dead
+                // device cannot spin this loop at full CPU while it holds
+                // m_lock, and sdr.stop (m_exit) can always break it.
+                wait_time_nsec(0, 10000000);
+                if (!read_guard.note(ret, static_cast<int64_t>(get_time_usec_monotonic())))
                 {
+                    const std::string error_msg = "SDR device lost.";
                     std::cout << _ERROR_CONSOLE_BOLD_TEXT_ << "ERROR: " << _TEXT_BOLD_HIGHTLITED_
-                              << "SDR stream read failed " << read_errors << " times in a row - aborting frame"
-                              << _NORMAL_CONSOLE_TEXT_ << std::endl;
-                    setStatus(ENUM_STATE::CONNECTED);
+                              << error_msg << _NORMAL_CONSOLE_TEXT_ << std::endl;
+                    cSDR_Facade.sendErrorMessage(std::string(), 0, ERROR_TYPE_ERROR_P2P, NOTIFICATION_TYPE_ERROR, error_msg);
+                    setStatus(ENUM_STATE::ERROR);
                     return;
                 }
                 continue;
             }
-            read_errors = 0;
+            read_guard.note(ret, static_cast<int64_t>(get_time_usec_monotonic()));
 
             // advance pointer to next location in buffer
             out += 2 * (long long)ret;
@@ -645,7 +669,7 @@ void CSDRDriver::startScan (const double f_start_hz, const double f_end_hz, cons
     std::cout << _SUCCESS_CONSOLE_BOLD_TEXT_ << "SDR scan: " << f_start_hz << " .. " << f_end_hz
               << " Hz in " << bands << " band(s), dwell " << dwell_ms << " ms" << _NORMAL_CONSOLE_TEXT_ << std::endl;
 
-    while (!m_exit)
+    while (!m_exit && (m_status != ENUM_STATE::ERROR))
     {
         for (uint64_t b = 0; (b < bands) && !m_exit; ++b)
         {
@@ -660,14 +684,17 @@ void CSDRDriver::startScan (const double f_start_hz, const double f_end_hz, cons
 
             tune(fc);
             startStreamingOnce();
-            if (m_exit) break;
+            if (m_exit || (m_status == ENUM_STATE::ERROR)) break;
             wait_time_nsec(0, dwell_ms * 1000000l);
         }
     }
 
     m_scan_active = false;
     m_streaming_active = false;
-    setStatus(ENUM_STATE::CONNECTED);
+    // GL-0182: a device-lost abort keeps ERROR - never overwrite it
+    // with CONNECTED; scanning still reports false via onScanStopped
+    if (m_status != ENUM_STATE::ERROR)
+        setStatus(ENUM_STATE::CONNECTED);
 
     CSDRMain::getInstance().onScanStopped();
 }

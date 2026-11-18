@@ -14,13 +14,20 @@ test_sdr_detector: test_sdr_detector.cpp ../src/sdr/sdr_detector.cpp ../src/sdr/
 test_virtual_sdr: test_virtual_sdr.cpp ../src/sdr/sdr_virtual.cpp ../src/sdr/sdr_virtual.hpp ../src/sdr/sdr_detector.cpp ../src/sdr/sdr_sim.cpp ../src/sdr/sdr_sim.hpp ../src/de_common/de_sim/de_sim_context.cpp ../src/de_common/de_sim/de_sim_feed.cpp ../src/de_common/de_sim/de_truth_writer.cpp
 	$(CXX) $(CXXFLAGS) -pthread test_virtual_sdr.cpp ../src/sdr/sdr_virtual.cpp ../src/sdr/sdr_detector.cpp ../src/sdr/sdr_sim.cpp ../src/de_common/de_sim/de_sim_context.cpp ../src/de_common/de_sim/de_sim_feed.cpp ../src/de_common/de_sim/de_truth_writer.cpp ../src/de_common/helpers/helpers.cpp -lfftw3f -o test_virtual_sdr
 
+# GL-0182: the stream error budget (pure logic, injected time)
+test_sdr_read_guard: test_sdr_read_guard.cpp ../src/sdr/sdr_read_guard.hpp
+	$(CXX) $(CXXFLAGS) test_sdr_read_guard.cpp -o test_sdr_read_guard
+
 run: test_sdr_detector
 	./test_sdr_detector
 
 run_virtual: test_virtual_sdr
 	./test_virtual_sdr
 
+run_guard: test_sdr_read_guard
+	./test_sdr_read_guard
+
 clean:
-	rm -f test_sdr_detector test_virtual_sdr
+	rm -f test_sdr_detector test_virtual_sdr test_sdr_read_guard
 
 .PHONY: all run run_virtual clean
