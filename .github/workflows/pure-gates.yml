@@ -1,0 +1,23 @@
+# pure-gates - every push, pure checks only (no servers, no sim bring-up).
+#
+#   clock-lint    check_clock_use.sh from a separate droneengage_common
+#                 checkout - new direct clock calls in src/ fail the gate
+#                 (src/de_common is skipped inside the script; submodule
+#                 URLs do not resolve on every remote, so the common repo
+#                 is checked out alongside)
+name: pure-gates
+on: [push, pull_request]
+
+jobs:
+  clock-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: droneengage_sdr
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.DE_COMMON_REPO || 'DroneEngage/droneengage_common' }}
+          path: droneengage_common
+      - name: check direct clock calls
+        run: droneengage_common/tools/check_clock_use.sh droneengage_sdr
