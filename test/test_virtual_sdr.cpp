@@ -330,18 +330,18 @@ static bool test_set_emitters_feed_update ()
     const double freq_min = FC_HZ - 0.5 * SAMPLE_RATE;
     const float  freq_step = static_cast<float>(SAMPLE_RATE) / BARS;
 
-    // 1) noise-only baseline
+    // 1) noise-only baseline (noise_floor_dbm = -95 dBm -> <= -89 dBm)
     std::vector<float> bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
     const float noise_peak = *std::max_element(bars.begin(), bars.end());
-    ASSERT_TRUE(noise_peak < -70.0);
+    ASSERT_TRUE(noise_peak < -89.0f);
 
-    // 2) feed message lands the emitter at its freq
+    // 2) feed message lands the emitter at its freq and persists across sweeps
     device.setEmitters(FEED_EMITTERS);
     bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
-    const auto peak_it = std::max_element(bars.begin(), bars.end());
-    const double peak_freq = freq_min
+    auto peak_it = std::max_element(bars.begin(), bars.end());
+    double peak_freq = freq_min
         + (static_cast<size_t>(peak_it - bars.begin()) + 0.5) * freq_step;
-    std::cout << "  after feed: peak " << peak_freq << " Hz, " << *peak_it << " dBm" << std::endl;
+    std::cout << "  after feed 1: peak " << peak_freq << " Hz, " << *peak_it << " dBm" << std::endl;
     ASSERT_NEAR(peak_freq, 100150000.0, freq_step);
     ASSERT_NEAR(*peak_it, -60.0, 5.0);
     // detected peaks are bar centers: the tid check takes half a bar
@@ -349,13 +349,30 @@ static bool test_set_emitters_feed_update ()
     ASSERT_TRUE(device.emitterTidAt(peak_freq, 0.5 * freq_step) == "mast_1");
     ASSERT_TRUE(device.emitterTidAt(101000000.0, 0.5 * freq_step) == "clutter");
 
-    // 3) an empty list clears the spectrum (device keeps the last list
-    //    between messages, so clearing must be explicit)
+    // 3) a second non-empty feed message replaces the list in arrival order
+    const Json_de feed_emitters_second = Json_de{
+        {"emitters", Json_de::array({
+            {{"freq_hz", 99800000.0}, {"power_dbm", -55.0},
+             {"bw_hz", 8000}, {"tid", "mast_2"}}
+        })}
+    };
+    device.setEmitters(feed_emitters_second);
+    bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
+    peak_it = std::max_element(bars.begin(), bars.end());
+    peak_freq = freq_min
+        + (static_cast<size_t>(peak_it - bars.begin()) + 0.5) * freq_step;
+    std::cout << "  after feed 2: peak " << peak_freq << " Hz, " << *peak_it << " dBm" << std::endl;
+    ASSERT_NEAR(peak_freq, 99800000.0, freq_step);
+    ASSERT_NEAR(*peak_it, -55.0, 5.0);
+    ASSERT_TRUE(device.emitterTidAt(peak_freq, 0.5 * freq_step) == "mast_2");
+    ASSERT_TRUE(device.emitterTidAt(100150000.0, 0.5 * freq_step) == "clutter");
+
+    // 4) an empty list clears the spectrum below noise_floor_dbm + 6 dB (-89 dBm)
     device.setEmitters(Json_de{{"emitters", Json_de::array()}});
     bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
     const float cleared_peak = *std::max_element(bars.begin(), bars.end());
     std::cout << "  after clear: peak " << cleared_peak << " dBm" << std::endl;
-    ASSERT_TRUE(cleared_peak < -70.0);
+    ASSERT_TRUE(cleared_peak < -89.0f);
 
     fftwf_destroy_plan(plan);
     return true;
@@ -368,9 +385,9 @@ static bool test_set_emitters_feed_update ()
 // flat power_dbm path
 static bool test_feed_emitter_positive_lng_positions ()
 {
-    std::cout << "Testing: feed emitter with positive lng stays positioned..." << std::endl;
+    std::cout << "Testing: feed emitter with positive lat/lng stays positioned..." << std::endl;
 
-    const double lat = -35.3538460;
+    const double lat = 24.7136000;    // positive e7 -> number_unsigned
     const double lng = 149.1659260;   // positive e7 -> number_unsigned
 
     CSDRVirtualDevice& device = CSDRVirtualDevice::getInstance();
@@ -380,11 +397,11 @@ static bool test_feed_emitter_positive_lng_positions ()
     device.setUnitPosition(true, lat, lng);          // unit at the emitter
 
     // build the message the way the real feed does - parsed JSON text.
-    // A positive lng literal types as number_unsigned, which is the type
-    // the bug hit; a C++ int32_t cast stays signed and would not test it.
+    // Positive lat and lng literals both type as number_unsigned, which is
+    // the type the bug hit; a C++ int32_t cast stays signed and would not test it.
     device.setEmitters(Json_de::parse(
         "{\"emitters\": [{\"freq_hz\": 100150000.0,"
-        "\"pos\": {\"lat\": -353538460, \"lng\": 1491659260},"
+        "\"pos\": {\"lat\": 247136000, \"lng\": 1491659260},"
         "\"ref_dbm_1m\": -30.0, \"path_loss_n\": 2.7, \"bw_hz\": 8000}]}"));
 
     std::vector<float> buff_in(2 * FFT_SIZE), buff_out(2 * FFT_SIZE);
@@ -406,7 +423,14 @@ static bool test_feed_emitter_positive_lng_positions ()
     bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
     const double far_dbm = *std::max_element(bars.begin(), bars.end());
     std::cout << "  rssi at ~1 km: " << far_dbm << " dBm" << std::endl;
-    ASSERT_TRUE(far_dbm < -80.0);
+    ASSERT_TRUE(far_dbm < -89.0);
+
+    // invalid unit position -> fallback_distance_m (1000 m) -> -111 dBm (below floor)
+    device.setUnitPosition(false, 0.0, 0.0);
+    bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
+    const double fallback_dbm = *std::max_element(bars.begin(), bars.end());
+    std::cout << "  rssi at fallback distance: " << fallback_dbm << " dBm" << std::endl;
+    ASSERT_TRUE(fallback_dbm < -89.0);
 
     fftwf_destroy_plan(plan);
     return true;
