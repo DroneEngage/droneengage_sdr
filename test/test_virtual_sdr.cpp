@@ -362,6 +362,57 @@ static bool test_set_emitters_feed_update ()
 }
 
 
+// DE-0212: a feed emitter with positive coordinates must keep its
+// position - nlohmann types positive ints as number_unsigned, which the
+// old strict number_integer check rejected, dropping the emitter to the
+// flat power_dbm path
+static bool test_feed_emitter_positive_lng_positions ()
+{
+    std::cout << "Testing: feed emitter with positive lng stays positioned..." << std::endl;
+
+    const double lat = -35.3538460;
+    const double lng = 149.1659260;   // positive e7 -> number_unsigned
+
+    CSDRVirtualDevice& device = CSDRVirtualDevice::getInstance();
+    device.configure(scene_config(Json_de::array()));
+    device.setGain(50.0);
+    device.setSampleParams(FC_HZ, SAMPLE_RATE, FFT_SIZE);
+    device.setUnitPosition(true, lat, lng);          // unit at the emitter
+
+    // build the message the way the real feed does - parsed JSON text.
+    // A positive lng literal types as number_unsigned, which is the type
+    // the bug hit; a C++ int32_t cast stays signed and would not test it.
+    device.setEmitters(Json_de::parse(
+        "{\"emitters\": [{\"freq_hz\": 100150000.0,"
+        "\"pos\": {\"lat\": -353538460, \"lng\": 1491659260},"
+        "\"ref_dbm_1m\": -30.0, \"path_loss_n\": 2.7, \"bw_hz\": 8000}]}"));
+
+    std::vector<float> buff_in(2 * FFT_SIZE), buff_out(2 * FFT_SIZE);
+    fftwf_plan plan = fftwf_plan_dft_1d(FFT_SIZE,
+        (fftwf_complex*)buff_in.data(), (fftwf_complex*)buff_out.data(),
+        FFTW_FORWARD, FFTW_ESTIMATE);
+    const double freq_min = FC_HZ - 0.5 * SAMPLE_RATE;
+    const float  freq_step = static_cast<float>(SAMPLE_RATE) / BARS;
+
+    // unit at the emitter: positioned path gives ref_dbm_1m = -30;
+    // a lost position would give the -60 default instead
+    std::vector<float> bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
+    const double near_dbm = *std::max_element(bars.begin(), bars.end());
+    std::cout << "  rssi at emitter pos: " << near_dbm << " dBm" << std::endl;
+    ASSERT_NEAR(near_dbm, -30.0, 5.0);
+
+    // ~1 km away: positioned path loss takes the peak below the floor
+    device.setUnitPosition(true, lat + 0.009, lng);
+    bars = spectrum_dbm(device, buff_in, buff_out, plan, freq_min, freq_step);
+    const double far_dbm = *std::max_element(bars.begin(), bars.end());
+    std::cout << "  rssi at ~1 km: " << far_dbm << " dBm" << std::endl;
+    ASSERT_TRUE(far_dbm < -80.0);
+
+    fftwf_destroy_plan(plan);
+    return true;
+}
+
+
 // GL-0139: emitter updates from a second thread while the read thread
 // sweeps - no crash, no torn list (TSan run proves the lock)
 static bool test_set_emitters_concurrent ()
@@ -492,6 +543,7 @@ int main ()
     if (!test_positioned_emitter_rssi_vs_distance()) return 1;
     if (!test_deterministic_seed())                  return 1;
     if (!test_set_emitters_feed_update())          return 1;
+    if (!test_feed_emitter_positive_lng_positions()) return 1;
     if (!test_set_emitters_concurrent())           return 1;
     if (!test_same_seed_same_feed_identical())     return 1;
     if (!test_truth_row_per_signal())              return 1;

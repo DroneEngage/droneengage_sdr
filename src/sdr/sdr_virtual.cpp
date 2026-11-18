@@ -25,9 +25,12 @@ static bool parseEmitter (const Json_de& emitter_config, SDR_VirtualEmitter& emi
 
     emitter.freq_hz = emitter_config["freq_hz"].get<double>();
 
+    // DE-0212: positive coordinates parse as number_unsigned, so a strict
+    // value_t check drops the positioned flag on them. is_number_integer()
+    // covers both signed and unsigned integers.
     if (emitter_config.contains("pos") && emitter_config["pos"].is_object()
-        && validateField(emitter_config["pos"], "lat", Json_de::value_t::number_integer)
-        && validateField(emitter_config["pos"], "lng", Json_de::value_t::number_integer))
+        && emitter_config["pos"].value("lat", Json_de()).is_number_integer()
+        && emitter_config["pos"].value("lng", Json_de()).is_number_integer())
     {
         emitter.positioned  = true;
         emitter.pos_lat_e7  = emitter_config["pos"]["lat"].get<int32_t>();
