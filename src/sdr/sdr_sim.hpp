@@ -6,24 +6,27 @@
  * layer and the module. Compiles into the sim target only; the
  * production binary carries no symbol from this file.
  *
- * init() binds the Studio feed port (sim.feed.port), subscribes the
- * "emitters" kind into CSDRVirtualDevice::setEmitters and opens the
- * truth writer (sim.truth_path). onSignal() writes one truth row per
- * fired sdr.signal, in the SENSORS.md detection schema.
+ * GL-0208: derives from de::sim::CSensorDriverBase (GL-0207), which
+ * owns the isSim() gate, the truth writer opened from
+ * sim.truth_path + sim.unit, the feed bound on sim.feed.port, the
+ * seeded rng() and the SENSORS.md writeDetection(). What stays here is
+ * the sdr wiring: the "emitters" kind into
+ * CSDRVirtualDevice::setEmitters, the GL-0181 "device" fault flags,
+ * and one truth row per fired sdr.signal in the detection schema.
  *
  * No "pose" kind exists on purpose: the unit position keeps arriving
  * on the production 9102 path (sdr_parser.cpp), so that path stays
  * under test.
  */
 
-#include "../de_common/de_sim/de_sim_feed.hpp"
 #include "../de_common/helpers/json_nlohmann.hpp"
+#include "../de_common/de_sim/de_sensor_driver_base.hpp"
 
 namespace de
 {
 namespace sdr
 {
-    class CSDRSim
+    class CSDRSim : private de::sim::CSensorDriverBase
     {
         public:
 
@@ -36,7 +39,8 @@ namespace sdr
             CSDRSim(CSDRSim const&)              = delete;
             void operator=(CSDRSim const&)       = delete;
 
-            /// bind the feed, subscribe "emitters", open truth.jsonl
+            /// base init (isSim gate, truth writer, feed bind), then
+            /// subscribe "emitters" and "device"
             void init ();
 
             /// feed + truth writer teardown
@@ -49,7 +53,9 @@ namespace sdr
 
         private:
 
-            CSDRSim() = default;
+            /// the tag the base prints before a feed-bind failure -
+            /// keeps the pilot's "de_sdr_sim: feed bind ..." line
+            CSDRSim() : de::sim::CSensorDriverBase("de_sdr_sim") {}
             ~CSDRSim() { uninit(); }
 
             void onEmitters (const de::sim::FeedMessage& msg);
@@ -57,10 +63,6 @@ namespace sdr
             /// GL-0181: sim "device" feed - {open_fail, lost} fault
             /// flags for the virtual device
             void onDevice (const de::sim::FeedMessage& msg);
-
-        private:
-
-            bool m_started = false;
     };
 }
 }

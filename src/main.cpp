@@ -10,6 +10,7 @@
 #include "./de_common/helpers/shutdown_signal.hpp"
 #include "./de_common/helpers/util_rpi.hpp"
 #include "./de_common/helpers/getopt_cpp.hpp"
+#include "./de_common/helpers/de_driver_factory.hpp"
 #include "./de_common/helpers/de_sim_gate.hpp"
 // NB: de_sim_gate.hpp defines DE_SIM_BUILD=0 when unset, so use #if
 // (not #ifdef) in every file that includes it
@@ -50,6 +51,12 @@ std::string  ModuleKey;
 de::comm::CModule& cModule= de::comm::CModule::getInstance();
 de::sdr::CSDRMain& cSDRMain = de::sdr::CSDRMain::getInstance();
 de::sdr::CSDRParser& cSDRParser = de::sdr::CSDRParser::getInstance();
+
+/// GL-0208: SDR driver name -> the device driver that serves it
+/// (GL-0207 factory). One registry per binary: this entry point
+/// registers the hardware driver; main_sim.cpp adds "virtualSDR", so
+/// a production binary never names a driver it does not carry.
+using CSDRDriverFactory = de::helpers::DeDriverFactory<de::sdr::CSDRDriver*>;
 
 de::CConfigFile& cConfigFile = de::CConfigFile::getInstance();
 de::CLocalConfigFile& cLocalConfigFile = de::CLocalConfigFile::getInstance();
@@ -243,7 +250,7 @@ void initDEModule(int argc, char *argv[])
 
 void initSerial()
 {
-    helpers::CUtil_Rpi::getInstance().get_cpu_serial(hardware_serial);
+    ::helpers::CUtil_Rpi::getInstance().get_cpu_serial(hardware_serial);
     hardware_serial.append(get_linux_machine_id());
 }
 
@@ -293,8 +300,13 @@ void init (int argc, char *argv[])
         cLocalConfigFile.apply();
     }
 
+    // GL-0208: the hardware driver registers here; the sim-only
+    // "virtualSDR" registers in main_sim.cpp beside it.
+    CSDRDriverFactory::add("rtlsdr",
+        []() -> de::sdr::CSDRDriver* { return &de::sdr::CSDRDriver::getInstance(); });
+
     cSDRMain.init();
-    
+
     // should be last
     initDEModule (argc,argv);
 

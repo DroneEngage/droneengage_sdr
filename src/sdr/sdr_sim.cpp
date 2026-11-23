@@ -1,10 +1,5 @@
 #include "sdr_sim.hpp"
 
-#include <iostream>
-
-#include "../de_common/de_sim/de_sim_context.hpp"
-#include "../de_common/de_sim/de_truth_writer.hpp"
-
 #include "sdr_virtual.hpp"
 
 using namespace de::sdr;
@@ -12,47 +7,21 @@ using namespace de::sdr;
 
 void CSDRSim::init()
 {
-    if (m_started) return;
+    // the base owns the isSim() gate, the truth writer and the feed
+    // bind; a bind failure prints "de_sdr_sim: feed bind ... failed."
+    // (the constructor's driver_tag) exactly like the pilot did
+    if (!de::sim::CSensorDriverBase::init()) return;
 
-    de::sim::DeSimContext& ctx = de::sim::context();
-    if (!ctx.isSim()) return;
-
-    if (!ctx.truthPath().empty())
-    {
-        de::sim::truthWriter().init(ctx.truthPath(), ctx.unit());
-    }
-
-    if (ctx.feed().port > 0)
-    {
-        if (de::sim::DeSimFeed::getInstance().init(ctx.feed().port))
-        {
-            de::sim::DeSimFeed::getInstance().on("emitters",
-                [](const de::sim::FeedMessage& msg)
-                {
-                    getInstance().onEmitters(msg);
-                });
-            de::sim::DeSimFeed::getInstance().on("device",
-                [](const de::sim::FeedMessage& msg)
-                {
-                    getInstance().onDevice(msg);
-                });
-        }
-        else
-        {
-            std::cout << "de_sdr_sim: feed bind on port "
-                      << ctx.feed().port << " failed." << std::endl;
-        }
-    }
-
-    m_started = true;
+    onFeedKind("emitters",
+        [this](const de::sim::FeedMessage& msg) { onEmitters(msg); });
+    onFeedKind("device",
+        [this](const de::sim::FeedMessage& msg) { onDevice(msg); });
 }
 
 
 void CSDRSim::uninit()
 {
-    de::sim::DeSimFeed::getInstance().uninit();
-    de::sim::truthWriter().uninit();
-    m_started = false;
+    de::sim::CSensorDriverBase::uninit();
 }
 
 
@@ -91,7 +60,7 @@ void CSDRSim::onSignal (const Json_de& payload, const double freq_step_hz)
     const std::string tid =
         CSDRVirtualDevice::getInstance().emitterTidAt(freq, 0.5 * freq_step_hz);
 
-    de::sim::truthWriter().writeDetection("sdr", tid, lat, lng, true,
+    writeDetection("sdr", tid, lat, lng, true,
     {
         {"cls",      "rf"},
         {"freq",     freq},
