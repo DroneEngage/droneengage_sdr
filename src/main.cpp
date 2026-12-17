@@ -10,8 +10,8 @@
 #include "./de_common/helpers/shutdown_signal.hpp"
 #include "./de_common/helpers/util_rpi.hpp"
 #include "./de_common/helpers/getopt_cpp.hpp"
-#include "./de_common/helpers/de_driver_factory.hpp"
-#include "./de_common/helpers/de_sim_gate.hpp"
+#include "./de_common/de_platform/de_driver_factory.hpp"
+#include "./de_common/de_platform/de_sim_gate.hpp"
 // NB: de_sim_gate.hpp defines DE_SIM_BUILD=0 when unset, so use #if
 // (not #ifdef) in every file that includes it
 #if DE_SIM_BUILD

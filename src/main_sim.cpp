@@ -7,8 +7,8 @@
  *
  * */
 
-#include "./de_common/helpers/de_sim_gate.hpp"
-#include "./de_common/helpers/de_driver_factory.hpp"
+#include "./de_common/de_platform/de_sim_gate.hpp"
+#include "./de_common/de_platform/de_driver_factory.hpp"
 #include "./sdr/sdr_driver.hpp"
 
 extern int moduleMain (int argc, char *argv[]);
